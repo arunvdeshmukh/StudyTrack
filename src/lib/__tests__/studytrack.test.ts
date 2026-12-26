@@ -698,3 +698,52 @@ describe('Phase V: Notifications schedule & Quotes management', () => {
     }
   });
 });
+
+import { enqueueSyncItem, mergeRecordsLWW, planFirstTimeMigration } from '../syncEngine';
+
+describe('Phase VI: Cloud Sync migration safety, LWW merge & offline queue', () => {
+  it('never replaces non-empty local records with an empty cloud database', () => {
+    expect(planFirstTimeMigration(0, 0)).toBe('no_data');
+    expect(planFirstTimeMigration(12, 0)).toBe('upload_local_to_cloud');
+    expect(planFirstTimeMigration(0, 8)).toBe('download_cloud_to_local');
+    expect(planFirstTimeMigration(12, 8)).toBe('merge_both');
+  });
+
+  it('resolves conflicts via last-write-wins, skips tombstones & avoids duplicates', () => {
+    const local = [
+      { id: 'a', value: 'local-new', updatedAt: '2026-05-12T10:00:00.000Z' },
+      { id: 'b', value: 'local-old', updatedAt: '2026-05-10T10:00:00.000Z' },
+      { id: 'c', value: 'local-only', updatedAt: '2026-05-11T10:00:00.000Z' },
+      { id: 'del', value: 'deleted', updatedAt: '2026-05-11T10:00:00.000Z' },
+    ];
+    const remote = [
+      { id: 'a', value: 'remote-old', updatedAt: '2026-05-11T10:00:00.000Z' },
+      { id: 'b', value: 'remote-new', updatedAt: '2026-05-12T10:00:00.000Z' },
+      { id: 'd', value: 'remote-only', updatedAt: '2026-05-11T10:00:00.000Z' },
+    ];
+
+    const res = mergeRecordsLWW(local, remote, new Set(['del']));
+    expect(res.merged.map((x) => x.id).sort()).toEqual(['a', 'b', 'c', 'd']);
+    expect(res.merged.find((x) => x.id === 'a')?.value).toBe('local-new');
+    expect(res.merged.find((x) => x.id === 'b')?.value).toBe('remote-new');
+    expect(res.toUpload.map((x) => x.id).sort()).toEqual(['a', 'c']);
+    expect(res.toSaveLocal.map((x) => x.id).sort()).toEqual(['b', 'd']);
+  });
+
+  it('deduplicates offline sync queue entries by collection + recordId', () => {
+    const q1 = enqueueSyncItem([], {
+      collection: 'sessions',
+      recordId: 's1',
+      operation: 'upsert',
+      queuedAt: '2026-05-10T01:00:00.000Z',
+    });
+    const q2 = enqueueSyncItem(q1, {
+      collection: 'sessions',
+      recordId: 's1',
+      operation: 'delete',
+      queuedAt: '2026-05-10T02:00:00.000Z',
+    });
+    expect(q2).toHaveLength(1);
+    expect(q2[0].operation).toBe('delete');
+  });
+});
