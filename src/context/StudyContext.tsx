@@ -35,6 +35,7 @@ import {
   DailyTargetRecord,
   RecurrenceType,
   SessionType,
+  StudyMode,
   StudySession,
   StudyTask,
   StudyTrackBackup,
@@ -54,6 +55,7 @@ interface StartSessionOptions {
   subjectId: string;
   topicId: string;
   sessionType: Exclude<SessionType, 'manual'>;
+  studyMode?: StudyMode;
   targetDurationMinutes?: number;
   breakDurationMinutes?: number;
   linkedTaskId?: string | null;
@@ -359,6 +361,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         subjectName: subject.name,
         topicName: topic.name,
         sessionType: opts.sessionType,
+        studyMode: opts.studyMode ?? 'active',
         nowMs: now,
         monotonicMs: mono,
         targetDurationMs: targetMs,

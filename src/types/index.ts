@@ -1,5 +1,17 @@
 export type SessionType = 'stopwatch' | 'pomodoro' | 'countdown' | 'manual';
 
+export type StudyMode = 'active' | 'passive';
+
+export type FocusQuality = 1 | 2 | 3 | 4 | 5;
+
+export interface QuestionAccuracyData {
+  attempted?: number;
+  correct?: number;
+  incorrect?: number;
+  unattempted?: number;
+  difficulty?: 'easy' | 'medium' | 'hard' | 'mixed';
+}
+
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
@@ -42,6 +54,10 @@ export interface StudySession {
   pausedDurationMs: number;
   pauses: PauseInterval[];
   sessionType: SessionType;
+  studyMode?: StudyMode;
+  questionsSolved?: number | null; // null/undefined = N/A (not treated as 0)
+  focusQuality?: FocusQuality | null;
+  accuracy?: QuestionAccuracyData | null;
   notes: string;
   linkedTaskId?: string | null;
   createdAt: string;
@@ -56,6 +72,7 @@ export interface ActiveSession {
   subjectName: string;
   topicName: string;
   sessionType: Exclude<SessionType, 'manual'>;
+  studyMode?: StudyMode;
   startedAt: number; // wall-clock epoch ms
   startedMonotonicMs: number | null; // Android SystemClock.elapsedRealtime() at start
   isPaused: boolean;

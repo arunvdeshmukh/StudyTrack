@@ -367,3 +367,100 @@ describe('Phase I: Heatmap month labels, haptics toggle & backwards-compatible s
     expect(result.backup?.data.settings.hapticsEnabled).toBe(true);
   });
 });
+
+import {
+  buildDailyQuestionSeries,
+  calculateModeAndQuestionSummary,
+  hasNumericQuestionCount,
+} from '../questionAnalytics';
+
+describe('Phase II: Active/Passive sessions & Question tracking', () => {
+  it('distinguishes active vs passive durations and keeps N/A separate from 0', () => {
+    const dayStart = new Date(2026, 4, 10, 9, 0).getTime();
+    const sessions: StudySession[] = [
+      makeSession({
+        id: 'act-1',
+        studyMode: 'active',
+        startTime: dayStart,
+        endTime: dayStart + 2 * MS_PER_HOUR,
+        focusedDurationMs: 2 * MS_PER_HOUR,
+        questionsSolved: 30,
+      }),
+      makeSession({
+        id: 'act-zero',
+        studyMode: 'active',
+        startTime: dayStart + 3 * MS_PER_HOUR,
+        endTime: dayStart + 4 * MS_PER_HOUR,
+        focusedDurationMs: MS_PER_HOUR,
+        questionsSolved: 0,
+      }),
+      makeSession({
+        id: 'pas-na',
+        studyMode: 'passive',
+        startTime: dayStart + 5 * MS_PER_HOUR,
+        endTime: dayStart + 6 * MS_PER_HOUR,
+        focusedDurationMs: MS_PER_HOUR,
+        questionsSolved: null,
+      }),
+    ];
+
+    expect(hasNumericQuestionCount(sessions[0])).toBe(true);
+    expect(hasNumericQuestionCount(sessions[1])).toBe(true);
+    expect(hasNumericQuestionCount(sessions[2])).toBe(false);
+
+    const summary = calculateModeAndQuestionSummary(sessions, DEFAULT_SUBJECTS, '2026-05-10', '2026-05-10');
+    expect(summary.activeMs).toBe(3 * MS_PER_HOUR);
+    expect(summary.passiveMs).toBe(1 * MS_PER_HOUR);
+    expect(summary.activeSharePct).toBe(75);
+    expect(summary.totalQuestions).toBe(30);
+    expect(summary.sessionsWithQuestions).toBe(2); // 30 and 0
+    expect(summary.sessionsWithNA).toBe(1); // passive N/A excluded
+    expect(summary.questionsPerActiveHour).toBe(10); // 30 / 3 active hours
+    expect(summary.accuracy.hasData).toBe(false); // never invents accuracy
+  });
+
+  it('builds daily question trend accurately and exports CSV with Study Mode and N/A', () => {
+    const start = new Date(2026, 4, 10, 10, 0).getTime();
+    const passive = makeSession({
+      id: 'pas-1',
+      studyMode: 'passive',
+      startTime: start,
+      endTime: start + MS_PER_HOUR,
+      focusedDurationMs: MS_PER_HOUR,
+      questionsSolved: null,
+    });
+    const active = makeSession({
+      id: 'act-2',
+      studyMode: 'active',
+      startTime: start + 2 * MS_PER_HOUR,
+      endTime: start + 3 * MS_PER_HOUR,
+      focusedDurationMs: MS_PER_HOUR,
+      questionsSolved: 15,
+    });
+
+    const daily = buildDailyQuestionSeries([passive, active], '2026-05-10', '2026-05-10');
+    expect(daily[0].questions).toBe(15);
+    expect(daily[0].activeHours).toBe(1);
+    expect(daily[0].passiveHours).toBe(1);
+
+    const csv = generateSessionsCsv([passive, active]);
+    expect(csv).toContain('Study Mode,Questions Solved,Focus Quality');
+    expect(csv).toContain(',passive,N/A,');
+    expect(csv).toContain(',active,15,');
+  });
+
+  it('preserves studyMode on timer finalize and defaults questionsSolved to null (N/A)', () => {
+    const active = createActiveSession({
+      subjectId: 'sub-varc',
+      topicId: 'top-varc-1',
+      subjectName: 'VARC',
+      topicName: 'Reading Comprehension',
+      sessionType: 'stopwatch',
+      studyMode: 'passive',
+      nowMs: 1_700_000_000_000,
+    });
+    const fin = finalizeActiveSession(active, 1_700_000_000_000 + MS_PER_HOUR);
+    expect(fin.studyMode).toBe('passive');
+    expect(fin.questionsSolved).toBeNull();
+  });
+});

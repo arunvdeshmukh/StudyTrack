@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ChevronRight, Clock, Play, Plus, Timer, Hourglass } from 'lucide-react';
 import { useStudy } from '../../context/StudyContext';
 import { POMODORO_PRESETS } from '../../lib/seed';
-import { SessionType } from '../../types';
+import { SessionType, StudyMode } from '../../types';
 import { Modal } from '../ui/Modal';
 
 export const StartStudyModal: React.FC = () => {
@@ -22,6 +22,7 @@ export const StartStudyModal: React.FC = () => {
   const [subjectId, setSubjectId] = useState<string>('');
   const [topicId, setTopicId] = useState<string>('');
   const [mode, setMode] = useState<Exclude<SessionType, 'manual'>>('stopwatch');
+  const [studyMode, setStudyMode] = useState<StudyMode>('active');
   const [pomoFocus, setPomoFocus] = useState<number>(settings.pomodoroFocusMinutes);
   const [pomoBreak, setPomoBreak] = useState<number>(settings.pomodoroBreakMinutes);
   const [countdownMin, setCountdownMin] = useState<number>(settings.countdownDefaultMinutes);
@@ -42,6 +43,7 @@ export const StartStudyModal: React.FC = () => {
     setPomoBreak(settings.pomodoroBreakMinutes);
     setCountdownMin(settings.countdownDefaultMinutes);
     setMode('stopwatch');
+    setStudyMode('active');
 
     if (startModalPreselect?.subjectId && startModalPreselect?.topicId) {
       setSubjectId(startModalPreselect.subjectId);
@@ -120,6 +122,7 @@ export const StartStudyModal: React.FC = () => {
       subjectId,
       topicId,
       sessionType: mode,
+      studyMode,
       targetDurationMinutes: mode === 'pomodoro' ? pomoFocus : mode === 'countdown' ? countdownMin : undefined,
       breakDurationMinutes: mode === 'pomodoro' ? pomoBreak : undefined,
       linkedTaskId: startModalPreselect?.linkedTaskId ?? null,
@@ -301,6 +304,35 @@ export const StartStudyModal: React.FC = () => {
             <p className="text-[11px] uppercase tracking-wider text-text-muted">Ready to focus</p>
             <p className="text-lg font-semibold text-text-primary mt-1">{selectedSubject?.name}</p>
             <p className="text-sm text-text-secondary">{selectedTopic?.name}</p>
+          </div>
+
+          <div>
+            <p className="text-xs font-medium text-text-secondary mb-2">Study Type</p>
+            <div className="grid grid-cols-2 gap-2">
+              {([
+                { id: 'active' as const, label: 'Active', sub: 'Solving / practice' },
+                { id: 'passive' as const, label: 'Passive', sub: 'Lectures / videos' },
+              ]).map((item) => {
+                const active = studyMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStudyMode(item.id)}
+                    className={`py-2.5 px-3 rounded-xl border text-left transition-colors pressable ${
+                      active
+                        ? 'bg-text-primary text-bg-primary border-text-primary'
+                        : 'bg-bg-card text-text-secondary border-border-subtle hover:border-border-strong'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">{item.label}</p>
+                    <p className={`text-[10px] mt-0.5 ${active ? 'opacity-75' : 'text-text-muted'}`}>
+                      {item.sub}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div>

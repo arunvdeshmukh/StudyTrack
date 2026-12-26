@@ -41,6 +41,7 @@ import {
 import { CHART_SHADES } from '../lib/seed';
 import { DateRangePreset } from '../types';
 import { EmptyState } from '../components/ui/EmptyState';
+import { QuestionAnalyticsSection } from '../components/analytics/QuestionAnalyticsSection';
 
 const PRESETS: { id: DateRangePreset; label: string }[] = [
   { id: 'today', label: 'Today' },
@@ -309,6 +310,19 @@ export const AnalyticsScreen: React.FC = () => {
         </div>
       </section>
 
+      {sessions.length > 0 && (
+        <QuestionAnalyticsSection
+          sessions={sessions}
+          subjects={subjects}
+          rangeStart={range.start}
+          rangeEnd={range.end}
+          rangeLabel={range.label}
+          todayKey={todayKey}
+          selectedYear={selectedYear}
+          selectedSubjectIds={selectedSubjectIds}
+        />
+      )}
+
       {sessions.length === 0 ? (
         <EmptyState
           icon={BarChart3}
@@ -442,7 +456,15 @@ export const AnalyticsScreen: React.FC = () => {
                 </p>
               </div>
               {weekPctChange !== null && (
-                <span className="text-[11px] font-medium px-2 py-1 rounded-lg bg-bg-elevated border border-border-subtle text-text-primary tabular-nums">
+                <span
+                  className={`text-[11px] font-semibold px-2 py-1 rounded-lg bg-bg-elevated border border-border-subtle tabular-nums ${
+                    weekPctChange > 0
+                      ? 'text-emerald-400'
+                      : weekPctChange < 0
+                      ? 'text-rose-400'
+                      : 'text-text-primary'
+                  }`}
+                >
                   {weekPctChange >= 0 ? '+' : ''}
                   {Math.round(weekPctChange)}% vs last wk
                 </span>

@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   paused_duration_ms INTEGER NOT NULL,
   pauses_json TEXT NOT NULL,
   session_type TEXT NOT NULL,
+  study_mode TEXT DEFAULT 'active',
+  questions_solved INTEGER,
+  focus_quality INTEGER,
+  accuracy_json TEXT,
   notes TEXT NOT NULL,
   linked_task_id TEXT,
   created_at TEXT NOT NULL,
@@ -102,7 +106,26 @@ export class SqliteAdapter implements StorageAdapter {
 
     await this.db.open();
     await this.db.execute(SCHEMA_SQL);
+    await this.runNonDestructiveMigrations();
     await this.ensureSeeded();
+  }
+
+  /** Safe non-destructive schema upgrades preserving all existing rows */
+  private async runNonDestructiveMigrations(): Promise<void> {
+    const db = this.getDb();
+    const pragma = await db.query('PRAGMA table_info(sessions)');
+    const existingCols = new Set((pragma.values || []).map((r) => String(r.name)));
+    const additions: { col: string; ddl: string }[] = [
+      { col: 'study_mode', ddl: "ALTER TABLE sessions ADD COLUMN study_mode TEXT DEFAULT 'active'" },
+      { col: 'questions_solved', ddl: 'ALTER TABLE sessions ADD COLUMN questions_solved INTEGER' },
+      { col: 'focus_quality', ddl: 'ALTER TABLE sessions ADD COLUMN focus_quality INTEGER' },
+      { col: 'accuracy_json', ddl: 'ALTER TABLE sessions ADD COLUMN accuracy_json TEXT' },
+    ];
+    for (const { col, ddl } of additions) {
+      if (!existingCols.has(col)) {
+        await db.execute(ddl);
+      }
+    }
   }
 
   private getDb(): SQLiteDBConnection {
@@ -151,6 +174,16 @@ export class SqliteAdapter implements StorageAdapter {
       pausedDurationMs: Number(r.paused_duration_ms),
       pauses: JSON.parse(r.pauses_json || '[]'),
       sessionType: r.session_type,
+      studyMode: r.study_mode === 'passive' ? 'passive' : 'active',
+      questionsSolved:
+        r.questions_solved === null || r.questions_solved === undefined
+          ? null
+          : Number(r.questions_solved),
+      focusQuality:
+        r.focus_quality === null || r.focus_quality === undefined
+          ? null
+          : (Number(r.focus_quality) as StudySession['focusQuality']),
+      accuracy: r.accuracy_json ? JSON.parse(r.accuracy_json) : null,
       notes: r.notes || '',
       linkedTaskId: r.linked_task_id || null,
       createdAt: r.created_at,
@@ -229,9 +262,10 @@ export class SqliteAdapter implements StorageAdapter {
     await this.getDb().run(
       `INSERT OR REPLACE INTO sessions (
         id, subject_id, topic_id, subject_name, topic_name, start_time, end_time,
-        focused_duration_ms, paused_duration_ms, pauses_json, session_type, notes,
+        focused_duration_ms, paused_duration_ms, pauses_json, session_type,
+        study_mode, questions_solved, focus_quality, accuracy_json, notes,
         linked_task_id, created_at, updated_at, is_manual
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         session.id,
         session.subjectId,
@@ -244,6 +278,10 @@ export class SqliteAdapter implements StorageAdapter {
         session.pausedDurationMs,
         JSON.stringify(session.pauses || []),
         session.sessionType,
+        session.studyMode ?? 'active',
+        session.questionsSolved === undefined ? null : session.questionsSolved,
+        session.focusQuality ?? null,
+        session.accuracy ? JSON.stringify(session.accuracy) : null,
         session.notes || '',
         session.linkedTaskId ?? null,
         session.createdAt,

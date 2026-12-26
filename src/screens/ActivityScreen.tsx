@@ -467,6 +467,14 @@ export const ActivityScreen: React.FC = () => {
                         <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border border-border-subtle text-text-muted">
                           {session.sessionType}
                         </span>
+                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
+                          {session.studyMode === 'passive' ? 'Passive' : 'Active'}
+                        </span>
+                        {typeof session.questionsSolved === 'number' && (
+                          <span className="text-[10px] tabular-nums px-1.5 py-0.5 rounded border border-border-strong text-text-primary">
+                            {session.questionsSolved} Qs
+                          </span>
+                        )}
                         {crossesMidnight && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
                             Split across midnight
