@@ -464,3 +464,100 @@ describe('Phase II: Active/Passive sessions & Question tracking', () => {
     expect(fin.questionsSolved).toBeNull();
   });
 });
+
+import {
+  calculateAchievements,
+  calculateMostQuestionsInOneDay,
+  calculateXpAndLevel,
+  XP_RULES,
+} from '../gamification';
+import {
+  calculateBestWeeklyCompletionRate,
+  calculateTaskCompletionStreak,
+  calculateTaskPerformance,
+} from '../plannerAnalytics';
+import { StudyTask } from '../../types';
+
+function makeTask(overrides: Partial<StudyTask> = {}): StudyTask {
+  return {
+    id: `tsk-${Math.random().toString(36).slice(2, 8)}`,
+    title: 'Practice Quant',
+    subjectId: 'sub-quant',
+    topicId: 'top-quant-1',
+    subjectName: 'Quant',
+    topicName: 'Percentages',
+    scheduledDate: '2026-05-10',
+    plannedDurationMin: 60,
+    priority: 'medium',
+    status: 'not_started',
+    notes: '',
+    recurrence: 'none',
+    createdAt: '2026-05-10T00:00:00.000Z',
+    updatedAt: '2026-05-10T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('Phase III: Planner completion rate, distinct streaks & gamification', () => {
+  it('computes Completion Rate = Completed Due / Total Due (incl. skipped & overdue, excl. future)', () => {
+    const tasks: StudyTask[] = [
+      makeTask({ id: 't1', scheduledDate: '2026-05-08', status: 'completed' }),
+      makeTask({ id: 't2', scheduledDate: '2026-05-09', status: 'skipped' }),
+      makeTask({ id: 't3', scheduledDate: '2026-05-09', status: 'not_started' }), // overdue
+      makeTask({ id: 't4', scheduledDate: '2026-05-10', status: 'completed' }),
+      makeTask({ id: 't5', scheduledDate: '2026-05-12', status: 'not_started' }), // future -> EXCLUDED
+    ];
+
+    const perf = calculateTaskPerformance(tasks, [], '2026-05-04', '2026-05-12', '2026-05-10');
+    expect(perf.totalDue).toBe(4);
+    expect(perf.completed).toBe(2);
+    expect(perf.skipped).toBe(1);
+    expect(perf.overdue).toBe(1);
+    expect(perf.completionRatePct).toBe(50);
+  });
+
+  it('tracks task-completion streak separately and ignores future tasks', () => {
+    const tasks: StudyTask[] = [
+      makeTask({ id: 'a', scheduledDate: '2026-05-08', status: 'completed' }),
+      makeTask({ id: 'b', scheduledDate: '2026-05-09', status: 'completed' }),
+      makeTask({ id: 'c', scheduledDate: '2026-05-12', status: 'completed' }), // future
+    ];
+    const streak = calculateTaskCompletionStreak(tasks, '2026-05-10');
+    expect(streak.current).toBe(2);
+    expect(streak.longest).toBe(2);
+
+    const best = calculateBestWeeklyCompletionRate(tasks, [], '2026-05-10');
+    expect(best?.ratePct).toBe(100);
+  });
+
+  it('caps daily XP deterministically and computes Roman-numeral levels & achievements', () => {
+    const day = new Date(2026, 4, 10, 0, 0).getTime();
+    const longActive = makeSession({
+      id: 'xp-long',
+      studyMode: 'active',
+      startTime: day + 6 * MS_PER_HOUR,
+      endTime: day + 18 * MS_PER_HOUR,
+      focusedDurationMs: 12 * MS_PER_HOUR, // exceeds 8h cap
+      questionsSolved: 150, // exceeds 100 Qs cap
+    });
+    const completedTask = makeTask({ id: 'xp-task', status: 'completed' });
+
+    const xp = calculateXpAndLevel([longActive], [completedTask], 10);
+    expect(xp.activeStudyXp).toBe(XP_RULES.activeDailyCap);
+    expect(xp.questionsXp).toBe(XP_RULES.questionDailyCap);
+    expect(xp.tasksXp).toBe(XP_RULES.perCompletedTask);
+    expect(xp.vocabXp).toBe(10 * XP_RULES.perVocabReview);
+    expect(xp.currentLevel.roman).toBe('II'); // 570 XP >= 500
+
+    // Same input always yields identical XP (zero duplicate award risk)
+    const xpAgain = calculateXpAndLevel([longActive], [completedTask], 10);
+    expect(xpAgain.totalXp).toBe(xp.totalXp);
+
+    const achievements = calculateAchievements([longActive], DEFAULT_SUBJECTS, '2026-05-10');
+    expect(achievements.find((a) => a.id === 'h-10')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'q-100')?.unlocked).toBe(true);
+
+    const bestQ = calculateMostQuestionsInOneDay([longActive], '2026-05-10');
+    expect(bestQ?.count).toBe(150);
+  });
+});

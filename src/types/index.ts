@@ -133,6 +133,7 @@ export interface AppSettings {
   hapticsEnabled: boolean;
   examLabel: string;
   examDate: string; // YYYY-MM-DD optional target exam date
+  prepStage?: 1 | 2 | 3 | 4 | 5; // Manual preparation stage (never auto-assumed from time)
 }
 
 export interface BackupMetadata {

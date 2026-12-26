@@ -2,6 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Award,
   Check,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
   FileSpreadsheet,
@@ -13,11 +15,16 @@ import {
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
 import {
-  calculateMilestones,
   calculatePersonalRecords,
   calculateStreaks,
   generateInsights,
 } from '../lib/analytics';
+import {
+  calculateAchievements,
+  calculateMostQuestionsInOneDay,
+  calculateXpAndLevel,
+} from '../lib/gamification';
+import { calculateBestWeeklyCompletionRate } from '../lib/plannerAnalytics';
 import { BackupValidationResult, validateBackupJson } from '../lib/backup';
 import {
   formatDuration,
@@ -33,6 +40,7 @@ export const ProfileScreen: React.FC = () => {
     todayKey,
     storageEngine,
     sessions,
+    tasks,
     subjects,
     topics,
     settings,
@@ -52,6 +60,7 @@ export const ProfileScreen: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState<'profile' | 'settings'>('profile');
+  const [showXpBreakdown, setShowXpBreakdown] = useState(false);
 
   // Custom subject/topic state
   const [newSubject, setNewSubject] = useState('');
@@ -80,9 +89,18 @@ export const ProfileScreen: React.FC = () => {
     () => calculatePersonalRecords(validSessions, subjects, todayKey),
     [validSessions, subjects, todayKey]
   );
-  const milestones = useMemo(
-    () => calculateMilestones(totalMs, validSessions.length, streaks.longestStreak),
-    [totalMs, validSessions.length, streaks.longestStreak]
+  const mostQuestionsDay = useMemo(
+    () => calculateMostQuestionsInOneDay(validSessions, todayKey),
+    [validSessions, todayKey]
+  );
+  const bestWeeklyCompletion = useMemo(
+    () => calculateBestWeeklyCompletionRate(tasks, validSessions, todayKey),
+    [tasks, validSessions, todayKey]
+  );
+  const xp = useMemo(() => calculateXpAndLevel(validSessions, tasks, 0), [validSessions, tasks]);
+  const achievements = useMemo(
+    () => calculateAchievements(validSessions, subjects, todayKey),
+    [validSessions, subjects, todayKey]
   );
   const insights = useMemo(
     () => generateInsights(validSessions, subjects, todayKey),
@@ -126,7 +144,7 @@ export const ProfileScreen: React.FC = () => {
     else if (res.error) showToast(res.error, 'error');
   };
 
-  const unlockedCount = milestones.filter((m) => m.unlocked).length;
+  const unlockedCount = achievements.filter((m) => m.unlocked).length;
 
   return (
     <div className="space-y-5 pb-6 animate-fade-in">
@@ -162,6 +180,59 @@ export const ProfileScreen: React.FC = () => {
 
       {section === 'profile' ? (
         <>
+          {/* Restrained Roman-Numeral Level & XP Card */}
+          <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowXpBreakdown((v) => !v)}
+              className="w-full flex items-center justify-between gap-3 text-left"
+            >
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-11 h-11 rounded-xl border bg-bg-elevated flex items-center justify-center font-semibold text-base tracking-wider ${xp.currentLevel.accentClass}`}
+                >
+                  {xp.currentLevel.roman}
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-text-primary">
+                    Level {xp.currentLevel.roman} · {xp.currentLevel.title}
+                  </p>
+                  <p className="text-[11px] text-text-secondary tabular-nums mt-0.5">
+                    {xp.totalXp.toLocaleString()} XP
+                    {xp.nextLevel ? ` · ${xp.nextLevel.minXp - xp.totalXp} XP to ${xp.nextLevel.roman}` : ' · Max level'}
+                  </p>
+                </div>
+              </div>
+              {showXpBreakdown ? (
+                <ChevronUp className="w-4 h-4 text-text-muted" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-text-muted" />
+              )}
+            </button>
+
+            <div className="h-1.5 w-full rounded-full bg-bg-elevated overflow-hidden">
+              <div
+                className="h-full bg-text-primary transition-all duration-300"
+                style={{ width: `${xp.progressPct}%` }}
+              />
+            </div>
+
+            {showXpBreakdown && (
+              <div className="pt-2 border-t border-border-subtle grid grid-cols-2 gap-1.5 text-[11px] tabular-nums animate-fade-in">
+                <span className="text-text-muted">Active study</span>
+                <span className="text-right text-text-primary">+{xp.activeStudyXp} XP</span>
+                <span className="text-text-muted">Passive study</span>
+                <span className="text-right text-text-primary">+{xp.passiveStudyXp} XP</span>
+                <span className="text-text-muted">Questions solved</span>
+                <span className="text-right text-text-primary">+{xp.questionsXp} XP</span>
+                <span className="text-text-muted">Tasks completed</span>
+                <span className="text-right text-text-primary">+{xp.tasksXp} XP</span>
+                <span className="text-text-muted">Mock analysis bonus</span>
+                <span className="text-right text-text-primary">+{xp.mockBonusXp} XP</span>
+              </div>
+            )}
+          </section>
+
           {/* Strava-style Career Totals */}
           <section className="grid grid-cols-2 gap-2.5">
             <div className="p-4 rounded-2xl bg-bg-card border border-border-subtle">
@@ -258,6 +329,22 @@ export const ProfileScreen: React.FC = () => {
                       : undefined
                   }
                 />
+                {mostQuestionsDay && (
+                  <RecordRow
+                    label="Most Questions in One Day"
+                    value={`${mostQuestionsDay.count} Qs`}
+                    sub={formatShortDate(mostQuestionsDay.dateKey)}
+                    isPr
+                  />
+                )}
+                {bestWeeklyCompletion && (
+                  <RecordRow
+                    label="Best Weekly Task Rate"
+                    value={`${bestWeeklyCompletion.ratePct}%`}
+                    sub={`${formatShortDate(bestWeeklyCompletion.weekStart)} (${bestWeeklyCompletion.completed}/${bestWeeklyCompletion.totalDue})`}
+                    isPr
+                  />
+                )}
               </div>
             )}
           </section>
@@ -279,20 +366,20 @@ export const ProfileScreen: React.FC = () => {
             </section>
           )}
 
-          {/* Milestones */}
+          {/* Achievements */}
           <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Award className="w-4 h-4 text-text-primary" />
-                <h2 className="text-sm font-semibold text-text-primary">Milestones</h2>
+                <h2 className="text-sm font-semibold text-text-primary">Achievements</h2>
               </div>
               <span className="text-xs text-text-muted tabular-nums">
-                {unlockedCount} / {milestones.length}
+                {unlockedCount} / {achievements.length}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              {milestones.map((m) => (
+              {achievements.map((m) => (
                 <div
                   key={m.id}
                   className={`p-3 rounded-xl border transition-colors ${
@@ -309,7 +396,7 @@ export const ProfileScreen: React.FC = () => {
                       <Lock className="w-3 h-3 text-text-muted" />
                     )}
                   </div>
-                  <p className="text-[10px] text-text-muted mb-2">{m.requirementLabel}</p>
+                  <p className="text-[10px] text-text-muted mb-2">{m.requirement}</p>
                   <div className="h-1 w-full rounded-full bg-bg-card overflow-hidden">
                     <div
                       className="h-full bg-text-primary transition-all"
@@ -335,6 +422,18 @@ export const ProfileScreen: React.FC = () => {
                 value={settings.displayName}
                 onChange={(e) => updateSettings({ displayName: e.target.value })}
                 className="mt-1 w-full px-3 py-2 rounded-xl bg-bg-primary border border-border-subtle text-sm text-text-primary focus:outline-none focus:border-text-primary"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs text-text-secondary">
+                CAT 2027 Target Date <span className="text-text-muted">(editable assumption)</span>
+              </span>
+              <input
+                type="date"
+                value={settings.examDate}
+                onChange={(e) => e.target.value && updateSettings({ examDate: e.target.value })}
+                className="mt-1 w-full px-3 py-2 rounded-xl bg-bg-primary border border-border-subtle text-xs text-text-primary tabular-nums focus:outline-none focus:border-text-primary"
               />
             </label>
 
@@ -706,11 +805,16 @@ export const ProfileScreen: React.FC = () => {
   );
 };
 
-const RecordRow: React.FC<{ label: string; value: string; sub?: string }> = ({ label, value, sub }) => (
+const RecordRow: React.FC<{ label: string; value: string; sub?: string; isPr?: boolean }> = ({
+  label,
+  value,
+  sub,
+  isPr = false,
+}) => (
   <div className="flex items-center justify-between py-2.5 gap-3">
     <span className="text-text-secondary">{label}</span>
     <div className="text-right tabular-nums">
-      <p className="font-semibold text-text-primary">{value}</p>
+      <p className={`font-semibold ${isPr ? 'text-emerald-400' : 'text-text-primary'}`}>{value}</p>
       {sub && <p className="text-[10px] text-text-muted">{sub}</p>}
     </div>
   </div>

@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit2,
   Play,
@@ -9,7 +11,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
-import { formatDuration, formatShortDate } from '../lib/dateUtils';
+import { calculateStreaks } from '../lib/analytics';
+import { formatDuration, formatShortDate, getWeekEnd, getWeekStart } from '../lib/dateUtils';
+import {
+  buildDailyTaskTrend,
+  calculateSessionStreak,
+  calculateTaskCompletionStreak,
+  calculateTaskPerformance,
+} from '../lib/plannerAnalytics';
 import { RecurrenceType, StudyTask, TaskPriority, TaskStatus } from '../types';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
@@ -46,6 +55,7 @@ export const PlannerScreen: React.FC = () => {
   } = useStudy();
 
   const [view, setView] = useState<PlannerView>('today');
+  const [showPerf, setShowPerf] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StudyTask | null>(null);
 
@@ -77,6 +87,20 @@ export const PlannerScreen: React.FC = () => {
     ).length;
     return { today, upcoming, overdue, all: tasks.length };
   }, [tasks, todayKey]);
+
+  const weekStart = getWeekStart(todayKey);
+  const weekEnd = getWeekEnd(todayKey);
+  const weeklyPerf = useMemo(
+    () => calculateTaskPerformance(tasks, sessions, weekStart, weekEnd, todayKey),
+    [tasks, sessions, weekStart, weekEnd, todayKey]
+  );
+  const dailyTrend = useMemo(
+    () => buildDailyTaskTrend(tasks, weekStart, weekEnd, todayKey),
+    [tasks, weekStart, weekEnd, todayKey]
+  );
+  const studyDayStreak = useMemo(() => calculateStreaks(sessions, todayKey).currentStreak, [sessions, todayKey]);
+  const taskStreak = useMemo(() => calculateTaskCompletionStreak(tasks, todayKey), [tasks, todayKey]);
+  const sessionStreak = useMemo(() => calculateSessionStreak(sessions), [sessions]);
 
   const visibleTasks = useMemo(() => {
     let list = [...tasks];
@@ -176,6 +200,72 @@ export const PlannerScreen: React.FC = () => {
           New Task
         </button>
       </header>
+
+      {/* Weekly Task Performance (progressive disclosure) */}
+      {tasks.length > 0 && (
+        <section className="p-3.5 rounded-2xl bg-bg-card border border-border-subtle">
+          <button
+            type="button"
+            onClick={() => setShowPerf((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <div>
+              <p className="text-xs font-semibold text-text-primary">Weekly Completion</p>
+              <p className="text-[11px] text-text-muted tabular-nums mt-0.5">
+                {weeklyPerf.completed}/{weeklyPerf.totalDue} due ·{' '}
+                {weeklyPerf.completionRatePct !== null
+                  ? `${Math.round(weeklyPerf.completionRatePct)}%`
+                  : '—'}
+                {weeklyPerf.skipped > 0 ? ` · ${weeklyPerf.skipped} skipped` : ''}
+                {weeklyPerf.overdue > 0 ? ` · ${weeklyPerf.overdue} overdue` : ''}
+              </p>
+            </div>
+            {showPerf ? (
+              <ChevronUp className="w-4 h-4 text-text-muted" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-text-muted" />
+            )}
+          </button>
+
+          {showPerf && (
+            <div className="mt-3 pt-3 border-t border-border-subtle space-y-3 animate-fade-in">
+              {/* Distinct streaks (never merged) */}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Study Days</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{studyDayStreak}d</p>
+                </div>
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Task Streak</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{taskStreak.current}d</p>
+                </div>
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Sessions</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{sessionStreak}</p>
+                </div>
+              </div>
+
+              {/* Mon-Sun completion mini bars */}
+              <div className="grid grid-cols-7 gap-1.5 items-end h-14 pt-1">
+                {dailyTrend.map((pt) => (
+                  <div key={pt.dateKey} className="flex flex-col items-center gap-1 h-full justify-end">
+                    <div className="w-full max-w-[16px] h-9 rounded bg-bg-elevated overflow-hidden flex items-end">
+                      <div
+                        className="w-full bg-text-primary transition-all"
+                        style={{ height: `${pt.due > 0 ? Math.max(8, pt.ratePct) : 0}%` }}
+                      />
+                    </div>
+                    <span className="text-[9px] text-text-muted">{pt.label.slice(0, 1)}</span>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-text-muted tabular-nums">
+                Formula: Completed due / Total due (incl. skipped &amp; overdue; excludes future). Planned: {weeklyPerf.plannedMinutesDue}m · Actual linked: {weeklyPerf.actualMinutesLinked}m.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Filter Tabs */}
       <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-bg-card border border-border-subtle">

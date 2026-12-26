@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hapticsEnabled: true,
   examLabel: 'CAT 2027',
   examDate: '2027-11-28',
+  prepStage: 1,
 };
 
 export const POMODORO_PRESETS: PomodoroPreset[] = [
