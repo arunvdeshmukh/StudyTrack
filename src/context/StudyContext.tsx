@@ -17,7 +17,7 @@ import {
   mergeSessionsDeduplicated,
 } from '../lib/backup';
 import { DEFAULT_SETTINGS } from '../lib/seed';
-import { playCompletionTone, triggerHaptic } from '../lib/sound';
+import { playCompletionTone, setHapticsEnabled, triggerHaptic } from '../lib/sound';
 import {
   calculateRemainingMs,
   createActiveSession,
@@ -198,6 +198,11 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [settings.theme]);
 
+  // Keep global haptic engine synced with user setting
+  useEffect(() => {
+    setHapticsEnabled(settings.hapticsEnabled !== false);
+  }, [settings.hapticsEnabled]);
+
   // Keep todayKey accurate if app stays open past midnight
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -367,7 +372,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setShowStartModal(false);
       setStartModalPreselect(null);
       setShowActiveTimer(true);
-      triggerHaptic(20);
+      triggerHaptic('medium');
     },
     [subjects, topics, settings.pomodoroFocusMinutes, settings.pomodoroBreakMinutes, settings.countdownDefaultMinutes, showToast]
   );
@@ -379,7 +384,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updated = pauseActiveSession(cur, Date.now(), mono);
     await storageRef.current.saveActiveSession(updated);
     setActiveSession(updated);
-    triggerHaptic(15);
+    triggerHaptic('light');
   }, []);
 
   const resumeTimer = useCallback(async () => {
@@ -389,7 +394,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updated = resumeActiveSession(cur, Date.now(), mono);
     await storageRef.current.saveActiveSession(updated);
     setActiveSession(updated);
-    triggerHaptic(15);
+    triggerHaptic('light');
   }, []);
 
   const advancePomodoroPhase = useCallback(async () => {
@@ -398,7 +403,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updated = transitionPomodoroPhase(cur, Date.now());
     await storageRef.current.saveActiveSession(updated);
     setActiveSession(updated);
-    triggerHaptic(25);
+    triggerHaptic('medium');
     showToast(updated.pomodoroPhase === 'break' ? 'Break started (not counted as focus)' : `Focus cycle ${updated.pomodoroCycle} started`);
   }, [showToast]);
 
@@ -434,7 +439,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         [finalized, ...prev.filter((s) => s.id !== finalized.id)].sort((a, b) => b.startTime - a.startTime)
       );
       setLastFinishedSession(finalized);
-      triggerHaptic(30);
+      triggerHaptic('success');
       return finalized;
     },
     [showToast]
@@ -640,6 +645,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       await adapter.saveTasksBulk(newTasks);
       setTasks((prev) => [...prev, ...newTasks]);
+      triggerHaptic('light');
       showToast(newTasks.length > 1 ? `Created ${newTasks.length} recurring tasks` : 'Task created');
     },
     [subjects, topics, showToast]
@@ -661,6 +667,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updated = { ...target, status, updatedAt: new Date().toISOString() };
     await storageRef.current?.saveTask(updated);
     setTasks((prev) => prev.map((t) => (t.id === id ? updated : t)));
+    triggerHaptic(status === 'completed' ? 'success' : 'selection');
   }, [tasks]);
 
   const duplicateTask = useCallback(
@@ -686,6 +693,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     async (id: string) => {
       await storageRef.current?.deleteTask(id);
       setTasks((prev) => prev.filter((t) => t.id !== id));
+      triggerHaptic('warning');
       showToast('Task deleted');
     },
     [showToast]

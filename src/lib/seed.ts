@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   countdownDefaultMinutes: 60,
   notificationsEnabled: true,
   soundAlertEnabled: true,
+  hapticsEnabled: true,
   examLabel: 'CAT 2027',
   examDate: '2027-11-28',
 };

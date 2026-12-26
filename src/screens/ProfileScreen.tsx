@@ -408,14 +408,33 @@ export const ProfileScreen: React.FC = () => {
             <div className="flex items-center justify-between pt-1">
               <span className="text-xs text-text-secondary">Sound alerts on timer completion</span>
               <button
+                type="button"
                 onClick={() => updateSettings({ soundAlertEnabled: !settings.soundAlertEnabled })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border pressable ${
                   settings.soundAlertEnabled
                     ? 'bg-text-primary text-bg-primary border-text-primary'
                     : 'border-border-subtle text-text-muted'
                 }`}
               >
                 {settings.soundAlertEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <div>
+                <span className="text-xs text-text-secondary block">Haptic feedback</span>
+                <span className="text-[10px] text-text-muted">Subtle vibration on key actions</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => updateSettings({ hapticsEnabled: settings.hapticsEnabled === false })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border pressable ${
+                  settings.hapticsEnabled !== false
+                    ? 'bg-text-primary text-bg-primary border-text-primary'
+                    : 'border-border-subtle text-text-muted'
+                }`}
+              >
+                {settings.hapticsEnabled !== false ? 'On' : 'Off'}
               </button>
             </div>
           </section>

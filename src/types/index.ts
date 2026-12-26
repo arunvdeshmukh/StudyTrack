@@ -113,6 +113,7 @@ export interface AppSettings {
   countdownDefaultMinutes: number;
   notificationsEnabled: boolean;
   soundAlertEnabled: boolean;
+  hapticsEnabled: boolean;
   examLabel: string;
   examDate: string; // YYYY-MM-DD optional target exam date
 }

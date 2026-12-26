@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildYearHeatmap,
   calculateMilestones,
   calculatePercentChange,
   calculatePersonalRecords,
@@ -9,6 +10,7 @@ import {
   generateInsights,
   getHeatmapLevel,
 } from '../analytics';
+import { isHapticsEnabled, setHapticsEnabled, triggerHaptic } from '../sound';
 import {
   createBackupPayload,
   generateSessionsCsv,
@@ -326,5 +328,42 @@ describe('Backup Validation, Restore Deduplication & CSV Export', () => {
     const csv = generateSessionsCsv([s1]);
     expect(csv).toContain('Subject,Topic');
     expect(csv).toContain('"Solved 20 Qs, reviewed formulas"');
+  });
+});
+
+describe('Phase I: Heatmap month labels, haptics toggle & backwards-compatible settings', () => {
+  it('generates 12 ordered month labels for year heatmap navigation', () => {
+    const hm = buildYearHeatmap([], 2026);
+    expect(hm.monthLabels).toHaveLength(12);
+    expect(hm.monthLabels[0].colIndex).toBe(0);
+    for (let i = 1; i < hm.monthLabels.length; i++) {
+      expect(hm.monthLabels[i].colIndex).toBeGreaterThan(hm.monthLabels[i - 1].colIndex);
+    }
+  });
+
+  it('defaults hapticsEnabled to true and toggles cleanly without throwing', () => {
+    expect(DEFAULT_SETTINGS.hapticsEnabled).toBe(true);
+    setHapticsEnabled(false);
+    expect(isHapticsEnabled()).toBe(false);
+    expect(() => triggerHaptic('success')).not.toThrow();
+    setHapticsEnabled(true);
+    expect(isHapticsEnabled()).toBe(true);
+    expect(() => triggerHaptic('selection')).not.toThrow();
+  });
+
+  it('preserves compatibility with legacy backups lacking hapticsEnabled', () => {
+    const legacy = createBackupPayload({
+      sessions: [],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+    });
+    const raw = JSON.parse(JSON.stringify(legacy));
+    delete raw.data.settings.hapticsEnabled;
+    const result = validateBackupJson(JSON.stringify(raw));
+    expect(result.valid).toBe(true);
+    expect(result.backup?.data.settings.hapticsEnabled).toBe(true);
   });
 });
