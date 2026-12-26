@@ -8,6 +8,8 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabReviewLog,
+  VocabWord,
 } from '../types';
 import { DEFAULT_SETTINGS, DEFAULT_SUBJECTS, DEFAULT_TOPICS } from '../lib/seed';
 import { HydratedDatabase, StorageAdapter } from './types';
@@ -27,6 +29,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   paused_duration_ms INTEGER NOT NULL,
   pauses_json TEXT NOT NULL,
   session_type TEXT NOT NULL,
+  study_mode TEXT DEFAULT 'active',
+  questions_solved INTEGER,
+  focus_quality INTEGER,
+  accuracy_json TEXT,
   notes TEXT NOT NULL,
   linked_task_id TEXT,
   created_at TEXT NOT NULL,
@@ -79,6 +85,36 @@ CREATE TABLE IF NOT EXISTS kv_store (
   value_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS vocab_words (
+  id TEXT PRIMARY KEY NOT NULL,
+  word TEXT NOT NULL,
+  meaning TEXT NOT NULL,
+  pronunciation TEXT,
+  synonyms_json TEXT NOT NULL,
+  antonyms_json TEXT NOT NULL,
+  example TEXT NOT NULL,
+  category TEXT,
+  difficulty TEXT NOT NULL,
+  ease_factor REAL NOT NULL,
+  interval_days INTEGER NOT NULL,
+  repetitions INTEGER NOT NULL,
+  lapses INTEGER NOT NULL,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL,
+  last_reviewed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vocab_reviews (
+  id TEXT PRIMARY KEY NOT NULL,
+  word_id TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL,
+  previous_interval_days INTEGER NOT NULL,
+  new_interval_days INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(start_time);
 CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(scheduled_date);
 `;
@@ -102,7 +138,26 @@ export class SqliteAdapter implements StorageAdapter {
 
     await this.db.open();
     await this.db.execute(SCHEMA_SQL);
+    await this.runNonDestructiveMigrations();
     await this.ensureSeeded();
+  }
+
+  /** Safe non-destructive schema upgrades preserving all existing rows */
+  private async runNonDestructiveMigrations(): Promise<void> {
+    const db = this.getDb();
+    const pragma = await db.query('PRAGMA table_info(sessions)');
+    const existingCols = new Set((pragma.values || []).map((r) => String(r.name)));
+    const additions: { col: string; ddl: string }[] = [
+      { col: 'study_mode', ddl: "ALTER TABLE sessions ADD COLUMN study_mode TEXT DEFAULT 'active'" },
+      { col: 'questions_solved', ddl: 'ALTER TABLE sessions ADD COLUMN questions_solved INTEGER' },
+      { col: 'focus_quality', ddl: 'ALTER TABLE sessions ADD COLUMN focus_quality INTEGER' },
+      { col: 'accuracy_json', ddl: 'ALTER TABLE sessions ADD COLUMN accuracy_json TEXT' },
+    ];
+    for (const { col, ddl } of additions) {
+      if (!existingCols.has(col)) {
+        await db.execute(ddl);
+      }
+    }
   }
 
   private getDb(): SQLiteDBConnection {
@@ -130,13 +185,15 @@ export class SqliteAdapter implements StorageAdapter {
 
   async loadAll(): Promise<HydratedDatabase> {
     const db = this.getDb();
-    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes] = await Promise.all([
+    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes, vwRes, vrRes] = await Promise.all([
       db.query('SELECT * FROM sessions ORDER BY start_time DESC'),
       db.query('SELECT * FROM subjects ORDER BY sort_order ASC'),
       db.query('SELECT * FROM topics'),
       db.query('SELECT * FROM tasks'),
       db.query('SELECT * FROM daily_targets'),
       db.query('SELECT key, value_json FROM kv_store'),
+      db.query('SELECT * FROM vocab_words ORDER BY word ASC'),
+      db.query('SELECT * FROM vocab_reviews ORDER BY reviewed_at DESC'),
     ]);
 
     const sessions: StudySession[] = (sesRes.values || []).map((r) => ({
@@ -151,6 +208,16 @@ export class SqliteAdapter implements StorageAdapter {
       pausedDurationMs: Number(r.paused_duration_ms),
       pauses: JSON.parse(r.pauses_json || '[]'),
       sessionType: r.session_type,
+      studyMode: r.study_mode === 'passive' ? 'passive' : 'active',
+      questionsSolved:
+        r.questions_solved === null || r.questions_solved === undefined
+          ? null
+          : Number(r.questions_solved),
+      focusQuality:
+        r.focus_quality === null || r.focus_quality === undefined
+          ? null
+          : (Number(r.focus_quality) as StudySession['focusQuality']),
+      accuracy: r.accuracy_json ? JSON.parse(r.accuracy_json) : null,
       notes: r.notes || '',
       linkedTaskId: r.linked_task_id || null,
       createdAt: r.created_at,
@@ -209,6 +276,36 @@ export class SqliteAdapter implements StorageAdapter {
     const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(settingsRaw ? JSON.parse(settingsRaw) : {}) };
     const parsedMeta: Partial<BackupMetadata> = metaRaw ? JSON.parse(metaRaw) : {};
 
+    const vocabWords: VocabWord[] = (vwRes.values || []).map((r) => ({
+      id: r.id,
+      word: r.word,
+      meaning: r.meaning,
+      pronunciation: r.pronunciation || '',
+      synonyms: JSON.parse(r.synonyms_json || '[]'),
+      antonyms: JSON.parse(r.antonyms_json || '[]'),
+      example: r.example || '',
+      category: r.category || '',
+      difficulty: r.difficulty || 'medium',
+      easeFactor: Number(r.ease_factor ?? 2.5),
+      intervalDays: Number(r.interval_days ?? 0),
+      repetitions: Number(r.repetitions ?? 0),
+      lapses: Number(r.lapses ?? 0),
+      dueDate: r.due_date,
+      status: r.status || 'new',
+      lastReviewedAt: r.last_reviewed_at || null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    const vocabReviews: VocabReviewLog[] = (vrRes.values || []).map((r) => ({
+      id: r.id,
+      wordId: r.word_id,
+      outcome: r.outcome,
+      reviewedAt: r.reviewed_at,
+      previousIntervalDays: Number(r.previous_interval_days ?? 0),
+      newIntervalDays: Number(r.new_interval_days ?? 1),
+    }));
+
     return {
       sessions,
       activeSession,
@@ -222,6 +319,8 @@ export class SqliteAdapter implements StorageAdapter {
         lastRestoreAt: parsedMeta.lastRestoreAt ?? null,
         storageEngine: 'sqlite',
       },
+      vocabWords,
+      vocabReviews,
     };
   }
 
@@ -229,9 +328,10 @@ export class SqliteAdapter implements StorageAdapter {
     await this.getDb().run(
       `INSERT OR REPLACE INTO sessions (
         id, subject_id, topic_id, subject_name, topic_name, start_time, end_time,
-        focused_duration_ms, paused_duration_ms, pauses_json, session_type, notes,
+        focused_duration_ms, paused_duration_ms, pauses_json, session_type,
+        study_mode, questions_solved, focus_quality, accuracy_json, notes,
         linked_task_id, created_at, updated_at, is_manual
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         session.id,
         session.subjectId,
@@ -244,6 +344,10 @@ export class SqliteAdapter implements StorageAdapter {
         session.pausedDurationMs,
         JSON.stringify(session.pauses || []),
         session.sessionType,
+        session.studyMode ?? 'active',
+        session.questionsSolved === undefined ? null : session.questionsSolved,
+        session.focusQuality ?? null,
+        session.accuracy ? JSON.stringify(session.accuracy) : null,
         session.notes || '',
         session.linkedTaskId ?? null,
         session.createdAt,
@@ -356,6 +460,61 @@ export class SqliteAdapter implements StorageAdapter {
     );
   }
 
+  async saveVocabWord(word: VocabWord): Promise<void> {
+    await this.getDb().run(
+      `INSERT OR REPLACE INTO vocab_words (
+        id, word, meaning, pronunciation, synonyms_json, antonyms_json, example,
+        category, difficulty, ease_factor, interval_days, repetitions, lapses,
+        due_date, status, last_reviewed_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        word.id,
+        word.word,
+        word.meaning,
+        word.pronunciation || '',
+        JSON.stringify(word.synonyms || []),
+        JSON.stringify(word.antonyms || []),
+        word.example || '',
+        word.category || '',
+        word.difficulty,
+        word.easeFactor,
+        word.intervalDays,
+        word.repetitions,
+        word.lapses,
+        word.dueDate,
+        word.status,
+        word.lastReviewedAt ?? null,
+        word.createdAt,
+        word.updatedAt,
+      ]
+    );
+  }
+
+  async saveVocabWordsBulk(words: VocabWord[]): Promise<void> {
+    for (const w of words) await this.saveVocabWord(w);
+  }
+
+  async deleteVocabWord(id: string): Promise<void> {
+    await this.getDb().run('DELETE FROM vocab_reviews WHERE word_id = ?', [id]);
+    await this.getDb().run('DELETE FROM vocab_words WHERE id = ?', [id]);
+  }
+
+  async saveVocabReview(review: VocabReviewLog): Promise<void> {
+    await this.getDb().run(
+      `INSERT OR REPLACE INTO vocab_reviews (
+        id, word_id, outcome, reviewed_at, previous_interval_days, new_interval_days
+      ) VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        review.id,
+        review.wordId,
+        review.outcome,
+        review.reviewedAt,
+        review.previousIntervalDays,
+        review.newIntervalDays,
+      ]
+    );
+  }
+
   async replaceAllData(payload: {
     sessions: StudySession[];
     subjects: Subject[];
@@ -363,21 +522,27 @@ export class SqliteAdapter implements StorageAdapter {
     tasks: StudyTask[];
     dailyTargets: DailyTargetRecord[];
     settings: AppSettings;
+    vocabWords?: VocabWord[];
+    vocabReviews?: VocabReviewLog[];
   }): Promise<void> {
     const db = this.getDb();
-    await db.execute('DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets;');
+    await db.execute(
+      'DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews;'
+    );
     for (const s of payload.sessions) await this.saveSession(s);
     for (const s of payload.subjects) await this.saveSubject(s);
     for (const t of payload.topics) await this.saveTopic(t);
     for (const tk of payload.tasks) await this.saveTask(tk);
     for (const dt of payload.dailyTargets) await this.saveDailyTarget(dt);
+    for (const vw of payload.vocabWords || []) await this.saveVocabWord(vw);
+    for (const vr of payload.vocabReviews || []) await this.saveVocabReview(vr);
     await this.saveSettings(payload.settings);
   }
 
   async clearAllUserData(): Promise<void> {
     const db = this.getDb();
     await db.execute(
-      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM kv_store WHERE key = 'active_session';"
+      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM kv_store WHERE key = 'active_session';"
     );
     await this.saveSettings(DEFAULT_SETTINGS);
     for (const s of DEFAULT_SUBJECTS) await this.saveSubject(s);

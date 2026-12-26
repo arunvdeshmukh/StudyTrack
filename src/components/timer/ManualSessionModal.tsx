@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useStudy } from '../../context/StudyContext';
 import { parseDateKey, toDateKey } from '../../lib/dateUtils';
-import { StudySession } from '../../types';
+import { FocusQuality, StudyMode, StudySession } from '../../types';
 import { Modal } from '../ui/Modal';
 
 interface ManualSessionModalProps {
@@ -31,6 +31,9 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
   const [durationMinutes, setDurationMinutes] = useState('60');
   const [notes, setNotes] = useState('');
   const [linkedTaskId, setLinkedTaskId] = useState('');
+  const [studyMode, setStudyMode] = useState<StudyMode>('active');
+  const [questionsInput, setQuestionsInput] = useState('');
+  const [focusQuality, setFocusQuality] = useState<FocusQuality | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -45,6 +48,11 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
       setDurationMinutes(String(Math.max(1, Math.round(editingSession.focusedDurationMs / 60_000))));
       setNotes(editingSession.notes || '');
       setLinkedTaskId(editingSession.linkedTaskId || '');
+      setStudyMode(editingSession.studyMode === 'passive' ? 'passive' : 'active');
+      setQuestionsInput(
+        typeof editingSession.questionsSolved === 'number' ? String(editingSession.questionsSolved) : ''
+      );
+      setFocusQuality(editingSession.focusQuality ?? null);
       setEntryMode('range');
     } else {
       setDate(todayKey);
@@ -57,6 +65,9 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
       setDurationMinutes('60');
       setNotes('');
       setLinkedTaskId('');
+      setStudyMode('active');
+      setQuestionsInput('');
+      setFocusQuality(null);
       setEntryMode('duration');
     }
   }, [open, editingSession, todayKey, subjects, topics]);
@@ -133,6 +144,16 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
       return;
     }
 
+    let questionsSolved: number | null = null;
+    if (questionsInput.trim() !== '') {
+      const parsed = Number(questionsInput.trim());
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 5000) {
+        setError('Questions solved must be a whole number (0–5000) or left blank for N/A.');
+        return;
+      }
+      questionsSolved = parsed;
+    }
+
     if (editingSession) {
       await updateSession({
         ...editingSession,
@@ -144,6 +165,9 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
         endTime: endMs,
         focusedDurationMs: focusedMs,
         pausedDurationMs: Math.max(0, endMs - startMs - focusedMs),
+        studyMode,
+        questionsSolved,
+        focusQuality,
         notes: notes.trim(),
         linkedTaskId: linkedTaskId || null,
       });
@@ -162,6 +186,9 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
       pausedDurationMs: 0,
       pauses: [],
       sessionType: 'manual',
+      studyMode,
+      questionsSolved,
+      focusQuality,
       notes: notes.trim(),
       linkedTaskId: linkedTaskId || null,
     });
@@ -179,8 +206,26 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
       onClose={onClose}
       title={editingSession ? 'Edit Session' : 'Manual Entry'}
       subtitle={editingSession ? 'All analytics and records will recalculate automatically.' : 'Log a completed study session.'}
+      footer={
+        <div className="flex gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl border border-border-strong bg-bg-card text-xs font-medium text-text-secondary pressable"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="manual-session-form"
+            className="flex-1 py-2.5 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold pressable"
+          >
+            {editingSession ? 'Save Changes' : 'Add Session'}
+          </button>
+        </div>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form id="manual-session-form" onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="px-3 py-2 rounded-lg border border-border-strong bg-bg-elevated text-xs text-text-primary">
             {error}
@@ -328,6 +373,46 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
           </label>
         )}
 
+        {/* Study Mode & Question Count */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <span className="text-xs text-text-secondary block mb-1">Study Mode</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['active', 'passive'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setStudyMode(m);
+                    if (m === 'passive') setQuestionsInput('');
+                  }}
+                  className={`py-2 rounded-xl border text-[11px] font-semibold capitalize ${
+                    studyMode === m
+                      ? 'bg-text-primary text-bg-primary border-text-primary'
+                      : 'bg-bg-card border-border-subtle text-text-secondary'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="block">
+            <span className="text-xs text-text-secondary">Questions (blank = N/A)</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={5000}
+              placeholder="N/A"
+              value={questionsInput}
+              onChange={(e) => setQuestionsInput(e.target.value)}
+              className="mt-1 w-full px-3 py-2 rounded-xl bg-bg-card border border-border-subtle text-sm text-text-primary placeholder:text-text-muted tabular-nums focus:outline-none focus:border-text-primary"
+            />
+          </label>
+        </div>
+
         <label className="block">
           <span className="text-xs text-text-secondary">Notes (optional)</span>
           <textarea
@@ -338,13 +423,6 @@ export const ManualSessionModal: React.FC<ManualSessionModalProps> = ({
             className="mt-1 w-full px-3 py-2.5 rounded-xl bg-bg-card border border-border-subtle text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-text-primary resize-none"
           />
         </label>
-
-        <button
-          type="submit"
-          className="w-full py-3 rounded-xl bg-text-primary text-bg-primary text-sm font-semibold hover:opacity-90 transition-opacity"
-        >
-          {editingSession ? 'Save Changes' : 'Add Session'}
-        </button>
       </form>
     </Modal>
   );

@@ -1,4 +1,4 @@
-import { ActiveSession, PauseInterval, SessionType, StudySession } from '../types';
+import { ActiveSession, PauseInterval, SessionType, StudyMode, StudySession } from '../types';
 import { generateId } from './dateUtils';
 
 export interface StartSessionParams {
@@ -7,6 +7,7 @@ export interface StartSessionParams {
   subjectName: string;
   topicName: string;
   sessionType: Exclude<SessionType, 'manual'>;
+  studyMode?: StudyMode;
   nowMs?: number;
   monotonicMs?: number | null;
   targetDurationMs?: number | null;
@@ -24,6 +25,7 @@ export function createActiveSession(params: StartSessionParams): ActiveSession {
     subjectName: params.subjectName,
     topicName: params.topicName,
     sessionType: params.sessionType,
+    studyMode: params.studyMode ?? 'active',
     startedAt: now,
     startedMonotonicMs: params.monotonicMs ?? null,
     isPaused: false,
@@ -294,6 +296,9 @@ export function finalizeActiveSession(
     pausedDurationMs: Math.round(pausedDurationMs),
     pauses: closedPauses,
     sessionType: active.sessionType,
+    studyMode: active.studyMode ?? 'active',
+    questionsSolved: null, // Explicitly N/A until entered; never silently coerced to 0
+    focusQuality: null,
     notes: (notesOverride ?? active.notes ?? '').trim(),
     linkedTaskId: active.linkedTaskId ?? null,
     createdAt: new Date(active.startedAt).toISOString(),

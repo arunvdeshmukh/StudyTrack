@@ -1,5 +1,17 @@
 export type SessionType = 'stopwatch' | 'pomodoro' | 'countdown' | 'manual';
 
+export type StudyMode = 'active' | 'passive';
+
+export type FocusQuality = 1 | 2 | 3 | 4 | 5;
+
+export interface QuestionAccuracyData {
+  attempted?: number;
+  correct?: number;
+  incorrect?: number;
+  unattempted?: number;
+  difficulty?: 'easy' | 'medium' | 'hard' | 'mixed';
+}
+
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
@@ -42,6 +54,10 @@ export interface StudySession {
   pausedDurationMs: number;
   pauses: PauseInterval[];
   sessionType: SessionType;
+  studyMode?: StudyMode;
+  questionsSolved?: number | null; // null/undefined = N/A (not treated as 0)
+  focusQuality?: FocusQuality | null;
+  accuracy?: QuestionAccuracyData | null;
   notes: string;
   linkedTaskId?: string | null;
   createdAt: string;
@@ -56,6 +72,7 @@ export interface ActiveSession {
   subjectName: string;
   topicName: string;
   sessionType: Exclude<SessionType, 'manual'>;
+  studyMode?: StudyMode;
   startedAt: number; // wall-clock epoch ms
   startedMonotonicMs: number | null; // Android SystemClock.elapsedRealtime() at start
   isPaused: boolean;
@@ -113,14 +130,50 @@ export interface AppSettings {
   countdownDefaultMinutes: number;
   notificationsEnabled: boolean;
   soundAlertEnabled: boolean;
+  hapticsEnabled: boolean;
   examLabel: string;
   examDate: string; // YYYY-MM-DD optional target exam date
+  prepStage?: 1 | 2 | 3 | 4 | 5; // Manual preparation stage (never auto-assumed from time)
 }
 
 export interface BackupMetadata {
   lastExportAt: string | null;
   lastRestoreAt: string | null;
   storageEngine: 'sqlite' | 'indexeddb';
+}
+
+export type VocabDifficulty = 'easy' | 'medium' | 'hard';
+export type VocabReviewOutcome = 'again' | 'need_revision' | 'known';
+
+export interface VocabWord {
+  id: string;
+  word: string;
+  meaning: string;
+  pronunciation?: string;
+  synonyms: string[];
+  antonyms: string[];
+  example: string;
+  category?: string;
+  difficulty: VocabDifficulty;
+  // Spaced repetition state (SM-2 inspired)
+  easeFactor: number; // default 2.5
+  intervalDays: number; // 0 = new
+  repetitions: number;
+  lapses: number;
+  dueDate: string; // YYYY-MM-DD
+  status: 'new' | 'revision' | 'learned';
+  lastReviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VocabReviewLog {
+  id: string;
+  wordId: string;
+  outcome: VocabReviewOutcome;
+  reviewedAt: string; // ISO
+  previousIntervalDays: number;
+  newIntervalDays: number;
 }
 
 export interface StudyTrackBackup {
@@ -134,6 +187,8 @@ export interface StudyTrackBackup {
     tasks: StudyTask[];
     dailyTargets: DailyTargetRecord[];
     settings: AppSettings;
+    vocabWords?: VocabWord[];
+    vocabReviews?: VocabReviewLog[];
   };
 }
 

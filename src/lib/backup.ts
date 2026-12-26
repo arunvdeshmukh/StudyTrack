@@ -9,11 +9,13 @@ import {
   StudyTrackBackup,
   Subject,
   Topic,
+  VocabReviewLog,
+  VocabWord,
 } from '../types';
 import { formatDuration, formatTimeOfDay, toDateKey } from './dateUtils';
 import { DEFAULT_SETTINGS } from './seed';
 
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 
 export function createBackupPayload(data: {
   sessions: StudySession[];
@@ -22,6 +24,8 @@ export function createBackupPayload(data: {
   tasks: StudyTask[];
   dailyTargets: DailyTargetRecord[];
   settings: AppSettings;
+  vocabWords?: VocabWord[];
+  vocabReviews?: VocabReviewLog[];
 }): StudyTrackBackup {
   return {
     app: 'StudyTrack',
@@ -97,6 +101,8 @@ export function validateBackupJson(rawText: string): BackupValidationResult {
       tasks,
       dailyTargets: Array.isArray(dailyTargets) ? dailyTargets : [],
       settings: { ...DEFAULT_SETTINGS, ...(settings || {}) },
+      vocabWords: Array.isArray(obj.data.vocabWords) ? obj.data.vocabWords : [],
+      vocabReviews: Array.isArray(obj.data.vocabReviews) ? obj.data.vocabReviews : [],
     },
   };
 
@@ -168,6 +174,9 @@ export function generateSessionsCsv(sessions: StudySession[]): string {
     'Subject',
     'Topic',
     'Session Type',
+    'Study Mode',
+    'Questions Solved',
+    'Focus Quality',
     'Start Time',
     'End Time',
     'Focused Duration',
@@ -183,6 +192,9 @@ export function generateSessionsCsv(sessions: StudySession[]): string {
     s.subjectName,
     s.topicName,
     s.sessionType,
+    s.studyMode ?? 'active',
+    s.questionsSolved === null || s.questionsSolved === undefined ? 'N/A' : String(s.questionsSolved),
+    s.focusQuality ?? '',
     formatTimeOfDay(s.startTime),
     formatTimeOfDay(s.endTime),
     formatDuration(s.focusedDurationMs),

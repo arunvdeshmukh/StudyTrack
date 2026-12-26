@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit2,
   Play,
@@ -9,10 +11,19 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
-import { formatDuration, formatShortDate } from '../lib/dateUtils';
+import { calculateStreaks } from '../lib/analytics';
+import { formatDuration, formatShortDate, getWeekEnd, getWeekStart } from '../lib/dateUtils';
+import {
+  buildDailyTaskTrend,
+  calculateSessionStreak,
+  calculateTaskCompletionStreak,
+  calculateTaskPerformance,
+} from '../lib/plannerAnalytics';
 import { RecurrenceType, StudyTask, TaskPriority, TaskStatus } from '../types';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
+import { SwipeableRow } from '../components/ui/SwipeableRow';
+import { VocabularyPanel } from '../components/vocab/VocabularyPanel';
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   not_started: 'Not started',
@@ -44,7 +55,9 @@ export const PlannerScreen: React.FC = () => {
     openStartModal,
   } = useStudy();
 
+  const [section, setSection] = useState<'tasks' | 'vocab'>('tasks');
   const [view, setView] = useState<PlannerView>('today');
+  const [showPerf, setShowPerf] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<StudyTask | null>(null);
 
@@ -76,6 +89,20 @@ export const PlannerScreen: React.FC = () => {
     ).length;
     return { today, upcoming, overdue, all: tasks.length };
   }, [tasks, todayKey]);
+
+  const weekStart = getWeekStart(todayKey);
+  const weekEnd = getWeekEnd(todayKey);
+  const weeklyPerf = useMemo(
+    () => calculateTaskPerformance(tasks, sessions, weekStart, weekEnd, todayKey),
+    [tasks, sessions, weekStart, weekEnd, todayKey]
+  );
+  const dailyTrend = useMemo(
+    () => buildDailyTaskTrend(tasks, weekStart, weekEnd, todayKey),
+    [tasks, weekStart, weekEnd, todayKey]
+  );
+  const studyDayStreak = useMemo(() => calculateStreaks(sessions, todayKey).currentStreak, [sessions, todayKey]);
+  const taskStreak = useMemo(() => calculateTaskCompletionStreak(tasks, todayKey), [tasks, todayKey]);
+  const sessionStreak = useMemo(() => calculateSessionStreak(sessions), [sessions]);
 
   const visibleTasks = useMemo(() => {
     let list = [...tasks];
@@ -162,19 +189,121 @@ export const PlannerScreen: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-6 animate-fade-in">
-      <header className="flex items-center justify-between pt-2">
+      <header className="flex items-center justify-between pt-2 gap-2">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">Planner</h1>
-          <p className="text-xs text-text-secondary mt-0.5">Plan targets &amp; compare actual focus</p>
+          <h1 className="text-2xl font-bold tracking-tight text-text-primary">
+            {section === 'tasks' ? 'Planner' : 'Vocabulary'}
+          </h1>
+          <p className="text-xs text-text-secondary mt-0.5">
+            {section === 'tasks' ? 'Plan targets & compare actual focus' : 'CAT VARC active recall & SRS'}
+          </p>
         </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          New Task
-        </button>
+
+        <div className="flex items-center gap-2">
+          <div className="flex p-0.5 rounded-xl bg-bg-card border border-border-subtle">
+            <button
+              type="button"
+              onClick={() => setSection('tasks')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${
+                section === 'tasks' ? 'bg-text-primary text-bg-primary' : 'text-text-secondary'
+              }`}
+            >
+              Tasks
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('vocab')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${
+                section === 'vocab' ? 'bg-text-primary text-bg-primary' : 'text-text-secondary'
+              }`}
+            >
+              Vocab
+            </button>
+          </div>
+
+          {section === 'tasks' && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="p-2 rounded-xl bg-text-primary text-bg-primary pressable"
+              aria-label="New Task"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </header>
+
+      {section === 'vocab' ? (
+        <VocabularyPanel />
+      ) : (
+        <>
+
+      {/* Weekly Task Performance (progressive disclosure) */}
+      {tasks.length > 0 && (
+        <section className="p-3.5 rounded-2xl bg-bg-card border border-border-subtle">
+          <button
+            type="button"
+            onClick={() => setShowPerf((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <div>
+              <p className="text-xs font-semibold text-text-primary">Weekly Completion</p>
+              <p className="text-[11px] text-text-muted tabular-nums mt-0.5">
+                {weeklyPerf.completed}/{weeklyPerf.totalDue} due ·{' '}
+                {weeklyPerf.completionRatePct !== null
+                  ? `${Math.round(weeklyPerf.completionRatePct)}%`
+                  : '—'}
+                {weeklyPerf.skipped > 0 ? ` · ${weeklyPerf.skipped} skipped` : ''}
+                {weeklyPerf.overdue > 0 ? ` · ${weeklyPerf.overdue} overdue` : ''}
+              </p>
+            </div>
+            {showPerf ? (
+              <ChevronUp className="w-4 h-4 text-text-muted" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-text-muted" />
+            )}
+          </button>
+
+          {showPerf && (
+            <div className="mt-3 pt-3 border-t border-border-subtle space-y-3 animate-fade-in">
+              {/* Distinct streaks (never merged) */}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Study Days</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{studyDayStreak}d</p>
+                </div>
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Task Streak</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{taskStreak.current}d</p>
+                </div>
+                <div className="p-2 rounded-xl bg-bg-secondary border border-border-subtle">
+                  <p className="text-[9px] uppercase tracking-wider text-text-muted">Sessions</p>
+                  <p className="text-sm font-bold tabular-nums text-text-primary mt-0.5">{sessionStreak}</p>
+                </div>
+              </div>
+
+              {/* Mon-Sun completion mini bars */}
+              <div className="grid grid-cols-7 gap-1.5 items-end h-14 pt-1">
+                {dailyTrend.map((pt) => (
+                  <div key={pt.dateKey} className="flex flex-col items-center gap-1 h-full justify-end">
+                    <div className="w-full max-w-[16px] h-9 rounded bg-bg-elevated overflow-hidden flex items-end">
+                      <div
+                        className="w-full bg-text-primary transition-all"
+                        style={{ height: `${pt.due > 0 ? Math.max(8, pt.ratePct) : 0}%` }}
+                      />
+                    </div>
+                    <span className="text-[9px] text-text-muted">{pt.label.slice(0, 1)}</span>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-text-muted tabular-nums">
+                Formula: Completed due / Total due (incl. skipped &amp; overdue; excludes future). Planned: {weeklyPerf.plannedMinutesDue}m · Actual linked: {weeklyPerf.actualMinutesLinked}m.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Filter Tabs */}
       <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-bg-card border border-border-subtle">
@@ -228,10 +357,16 @@ export const PlannerScreen: React.FC = () => {
             const remainingMs = Math.max(0, plannedMs - actualMs);
 
             return (
-              <div
+              <SwipeableRow
                 key={task.id}
-                className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3"
+                completed={task.status === 'completed'}
+                onSwipeComplete={() =>
+                  setTaskStatus(task.id, task.status === 'completed' ? 'not_started' : 'completed')
+                }
+                onEdit={() => openEdit(task)}
+                onDelete={() => deleteTask(task.id)}
               >
+                <div className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -333,14 +468,15 @@ export const PlannerScreen: React.FC = () => {
                     </button>
                     <button
                       onClick={() => deleteTask(task.id)}
-                      className="p-1.5 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-elevated"
+                      className="p-1.5 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-elevated pressable"
                       aria-label="Delete task"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
-              </div>
+                </div>
+              </SwipeableRow>
             );
           })}
         </div>
@@ -353,13 +489,32 @@ export const PlannerScreen: React.FC = () => {
         </p>
       )}
 
-      {/* Create / Edit Modal */}
+      {/* Create / Edit Modal — centered in visual viewport with pinned actions */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? 'Edit Task' : 'New Study Task'}
+        subtitle={editing ? 'Update schedule or planned duration' : 'Add a focused study task'}
+        footer={
+          <div className="flex gap-2.5">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2.5 rounded-xl border border-border-strong bg-bg-card text-xs font-medium text-text-secondary hover:text-text-primary pressable"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="planner-task-form"
+              className="flex-1 py-2.5 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold pressable"
+            >
+              {editing ? 'Save Task' : 'Create Task'}
+            </button>
+          </div>
+        }
       >
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form id="planner-task-form" onSubmit={handleSubmit} className="space-y-3.5">
           <label className="block">
             <span className="text-xs text-text-secondary">Task Title</span>
             <input
@@ -474,15 +629,10 @@ export const PlannerScreen: React.FC = () => {
               className="mt-1 w-full px-3 py-2.5 rounded-xl bg-bg-card border border-border-subtle text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-text-primary resize-none"
             />
           </label>
-
-          <button
-            type="submit"
-            className="w-full py-3 rounded-xl bg-text-primary text-bg-primary text-sm font-semibold"
-          >
-            {editing ? 'Save Task' : 'Create Task'}
-          </button>
         </form>
       </Modal>
+        </>
+      )}
     </div>
   );
 };

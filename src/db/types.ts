@@ -7,6 +7,8 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabReviewLog,
+  VocabWord,
 } from '../types';
 
 export interface HydratedDatabase {
@@ -18,6 +20,8 @@ export interface HydratedDatabase {
   dailyTargets: DailyTargetRecord[];
   settings: AppSettings;
   backupMeta: BackupMetadata;
+  vocabWords: VocabWord[];
+  vocabReviews: VocabReviewLog[];
 }
 
 export interface StorageAdapter {
@@ -44,6 +48,11 @@ export interface StorageAdapter {
   saveSettings(settings: AppSettings): Promise<void>;
   saveBackupMeta(meta: Partial<BackupMetadata>): Promise<void>;
 
+  saveVocabWord(word: VocabWord): Promise<void>;
+  saveVocabWordsBulk(words: VocabWord[]): Promise<void>;
+  deleteVocabWord(id: string): Promise<void>;
+  saveVocabReview(review: VocabReviewLog): Promise<void>;
+
   replaceAllData(payload: {
     sessions: StudySession[];
     subjects: Subject[];
@@ -51,6 +60,8 @@ export interface StorageAdapter {
     tasks: StudyTask[];
     dailyTargets: DailyTargetRecord[];
     settings: AppSettings;
+    vocabWords?: VocabWord[];
+    vocabReviews?: VocabReviewLog[];
   }): Promise<void>;
 
   clearAllUserData(): Promise<void>;

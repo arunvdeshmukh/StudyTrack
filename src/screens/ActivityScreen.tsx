@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
@@ -55,8 +55,11 @@ export const ActivityScreen: React.FC = () => {
   } = useStudy();
 
   const currentYear = parseDateKey(todayKey).getFullYear();
+  const currentMonth = parseDateKey(todayKey).getMonth();
   const [year, setYear] = useState(currentYear);
+  const [focusMonth, setFocusMonth] = useState(currentMonth);
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
+  const heatmapScrollRef = useRef<HTMLDivElement>(null);
 
   // History filters
   const [showFilters, setShowFilters] = useState(false);
@@ -72,6 +75,43 @@ export const ActivityScreen: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const heatmap = useMemo(() => buildYearHeatmap(sessions, year), [sessions, year]);
+
+  // Column pitch = 11px cell + 3px gap = 14px
+  const scrollToMonth = useCallback(
+    (targetMonth: number, behavior: ScrollBehavior = 'smooth') => {
+      const scroller = heatmapScrollRef.current;
+      if (!scroller) return;
+      const monthEntry = heatmap.monthLabels[targetMonth];
+      if (!monthEntry) return;
+      // Show previous month alongside the focused month for calm context
+      const prevEntry = targetMonth > 0 ? heatmap.monthLabels[targetMonth - 1] : null;
+      const startCol = prevEntry ? prevEntry.colIndex : monthEntry.colIndex;
+      const targetLeft = Math.max(0, startCol * 14 - 4);
+      scroller.scrollTo({ left: targetLeft, behavior });
+    },
+    [heatmap.monthLabels]
+  );
+
+  // Immediately focus current + previous month on mount and whenever year switches
+  useEffect(() => {
+    const targetMonth = year === currentYear ? currentMonth : 11;
+    setFocusMonth(targetMonth);
+    const id = requestAnimationFrame(() => scrollToMonth(targetMonth, 'auto'));
+    return () => cancelAnimationFrame(id);
+  }, [year, currentYear, currentMonth, scrollToMonth]);
+
+  const handleJumpToday = () => {
+    setYear(currentYear);
+    setFocusMonth(currentMonth);
+    setSelectedDate(todayKey);
+    requestAnimationFrame(() => scrollToMonth(currentMonth, 'smooth'));
+  };
+
+  const handleShiftMonth = (delta: -1 | 1) => {
+    const next = Math.max(0, Math.min(year === currentYear ? currentMonth : 11, focusMonth + delta));
+    setFocusMonth(next);
+    scrollToMonth(next, 'smooth');
+  };
 
   const dailyDetails = useMemo(() => {
     const segments = splitAllSessionsByDay(sessions);
@@ -169,8 +209,47 @@ export const ActivityScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Scrollable 53-week grid */}
-        <div className="overflow-x-auto no-scrollbar pb-1">
+        {/* Month focus navigation & Today shortcut */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-border-subtle bg-bg-secondary px-1 py-0.5">
+            <button
+              type="button"
+              onClick={() => handleShiftMonth(-1)}
+              disabled={focusMonth <= 0}
+              className="p-1 rounded-lg text-text-secondary hover:text-text-primary disabled:opacity-30 pressable"
+              aria-label="Previous month"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] font-medium text-text-primary px-1.5 min-w-[68px] text-center">
+              {heatmap.monthLabels[focusMonth]?.label ?? ''} {year}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleShiftMonth(1)}
+              disabled={focusMonth >= (year === currentYear ? currentMonth : 11)}
+              className="p-1 rounded-lg text-text-secondary hover:text-text-primary disabled:opacity-30 pressable"
+              aria-label="Next month"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleJumpToday}
+            className="px-2.5 py-1 rounded-lg border border-border-subtle bg-bg-secondary text-[11px] font-medium text-text-secondary hover:text-text-primary hover:border-border-strong pressable"
+          >
+            Today
+          </button>
+        </div>
+
+        {/* Scrollable 53-week grid (opens focused on previous + current month) */}
+        <div
+          ref={heatmapScrollRef}
+          data-no-tab-swipe="true"
+          className="overflow-x-auto no-scrollbar pb-1"
+        >
           <div className="inline-block min-w-full">
             {/* Month labels */}
             <div className="flex gap-[3px] mb-1.5 text-[9px] text-text-muted pl-0.5">
@@ -388,6 +467,14 @@ export const ActivityScreen: React.FC = () => {
                         <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border border-border-subtle text-text-muted">
                           {session.sessionType}
                         </span>
+                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
+                          {session.studyMode === 'passive' ? 'Passive' : 'Active'}
+                        </span>
+                        {typeof session.questionsSolved === 'number' && (
+                          <span className="text-[10px] tabular-nums px-1.5 py-0.5 rounded border border-border-strong text-text-primary">
+                            {session.questionsSolved} Qs
+                          </span>
+                        )}
                         {crossesMidnight && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
                             Split across midnight

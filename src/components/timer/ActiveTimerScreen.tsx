@@ -41,8 +41,8 @@ export const ActiveTimerMiniBar: React.FC = () => {
   const displayMs = remainingMs !== null ? remainingMs : focusedMs;
 
   return (
-    <div className="fixed bottom-16 inset-x-0 z-20 px-3 pb-2 safe-bottom">
-      <div className="max-w-lg mx-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-bg-elevated border border-border-strong shadow-lg">
+    <div className="fixed bottom-[82px] inset-x-0 z-20 px-3 safe-bottom pointer-events-none">
+      <div className="max-w-lg mx-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl glass-panel pointer-events-auto">
         <button
           onClick={() => setShowActiveTimer(true)}
           className="flex-1 flex items-center gap-3 text-left min-w-0"

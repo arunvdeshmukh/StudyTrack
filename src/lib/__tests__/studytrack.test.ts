@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildYearHeatmap,
   calculateMilestones,
   calculatePercentChange,
   calculatePersonalRecords,
@@ -9,6 +10,7 @@ import {
   generateInsights,
   getHeatmapLevel,
 } from '../analytics';
+import { isHapticsEnabled, setHapticsEnabled, triggerHaptic } from '../sound';
 import {
   createBackupPayload,
   generateSessionsCsv,
@@ -326,5 +328,310 @@ describe('Backup Validation, Restore Deduplication & CSV Export', () => {
     const csv = generateSessionsCsv([s1]);
     expect(csv).toContain('Subject,Topic');
     expect(csv).toContain('"Solved 20 Qs, reviewed formulas"');
+  });
+});
+
+describe('Phase I: Heatmap month labels, haptics toggle & backwards-compatible settings', () => {
+  it('generates 12 ordered month labels for year heatmap navigation', () => {
+    const hm = buildYearHeatmap([], 2026);
+    expect(hm.monthLabels).toHaveLength(12);
+    expect(hm.monthLabels[0].colIndex).toBe(0);
+    for (let i = 1; i < hm.monthLabels.length; i++) {
+      expect(hm.monthLabels[i].colIndex).toBeGreaterThan(hm.monthLabels[i - 1].colIndex);
+    }
+  });
+
+  it('defaults hapticsEnabled to true and toggles cleanly without throwing', () => {
+    expect(DEFAULT_SETTINGS.hapticsEnabled).toBe(true);
+    setHapticsEnabled(false);
+    expect(isHapticsEnabled()).toBe(false);
+    expect(() => triggerHaptic('success')).not.toThrow();
+    setHapticsEnabled(true);
+    expect(isHapticsEnabled()).toBe(true);
+    expect(() => triggerHaptic('selection')).not.toThrow();
+  });
+
+  it('preserves compatibility with legacy backups lacking hapticsEnabled', () => {
+    const legacy = createBackupPayload({
+      sessions: [],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+    });
+    const raw = JSON.parse(JSON.stringify(legacy));
+    delete raw.data.settings.hapticsEnabled;
+    const result = validateBackupJson(JSON.stringify(raw));
+    expect(result.valid).toBe(true);
+    expect(result.backup?.data.settings.hapticsEnabled).toBe(true);
+  });
+});
+
+import {
+  buildDailyQuestionSeries,
+  calculateModeAndQuestionSummary,
+  hasNumericQuestionCount,
+} from '../questionAnalytics';
+
+describe('Phase II: Active/Passive sessions & Question tracking', () => {
+  it('distinguishes active vs passive durations and keeps N/A separate from 0', () => {
+    const dayStart = new Date(2026, 4, 10, 9, 0).getTime();
+    const sessions: StudySession[] = [
+      makeSession({
+        id: 'act-1',
+        studyMode: 'active',
+        startTime: dayStart,
+        endTime: dayStart + 2 * MS_PER_HOUR,
+        focusedDurationMs: 2 * MS_PER_HOUR,
+        questionsSolved: 30,
+      }),
+      makeSession({
+        id: 'act-zero',
+        studyMode: 'active',
+        startTime: dayStart + 3 * MS_PER_HOUR,
+        endTime: dayStart + 4 * MS_PER_HOUR,
+        focusedDurationMs: MS_PER_HOUR,
+        questionsSolved: 0,
+      }),
+      makeSession({
+        id: 'pas-na',
+        studyMode: 'passive',
+        startTime: dayStart + 5 * MS_PER_HOUR,
+        endTime: dayStart + 6 * MS_PER_HOUR,
+        focusedDurationMs: MS_PER_HOUR,
+        questionsSolved: null,
+      }),
+    ];
+
+    expect(hasNumericQuestionCount(sessions[0])).toBe(true);
+    expect(hasNumericQuestionCount(sessions[1])).toBe(true);
+    expect(hasNumericQuestionCount(sessions[2])).toBe(false);
+
+    const summary = calculateModeAndQuestionSummary(sessions, DEFAULT_SUBJECTS, '2026-05-10', '2026-05-10');
+    expect(summary.activeMs).toBe(3 * MS_PER_HOUR);
+    expect(summary.passiveMs).toBe(1 * MS_PER_HOUR);
+    expect(summary.activeSharePct).toBe(75);
+    expect(summary.totalQuestions).toBe(30);
+    expect(summary.sessionsWithQuestions).toBe(2); // 30 and 0
+    expect(summary.sessionsWithNA).toBe(1); // passive N/A excluded
+    expect(summary.questionsPerActiveHour).toBe(10); // 30 / 3 active hours
+    expect(summary.accuracy.hasData).toBe(false); // never invents accuracy
+  });
+
+  it('builds daily question trend accurately and exports CSV with Study Mode and N/A', () => {
+    const start = new Date(2026, 4, 10, 10, 0).getTime();
+    const passive = makeSession({
+      id: 'pas-1',
+      studyMode: 'passive',
+      startTime: start,
+      endTime: start + MS_PER_HOUR,
+      focusedDurationMs: MS_PER_HOUR,
+      questionsSolved: null,
+    });
+    const active = makeSession({
+      id: 'act-2',
+      studyMode: 'active',
+      startTime: start + 2 * MS_PER_HOUR,
+      endTime: start + 3 * MS_PER_HOUR,
+      focusedDurationMs: MS_PER_HOUR,
+      questionsSolved: 15,
+    });
+
+    const daily = buildDailyQuestionSeries([passive, active], '2026-05-10', '2026-05-10');
+    expect(daily[0].questions).toBe(15);
+    expect(daily[0].activeHours).toBe(1);
+    expect(daily[0].passiveHours).toBe(1);
+
+    const csv = generateSessionsCsv([passive, active]);
+    expect(csv).toContain('Study Mode,Questions Solved,Focus Quality');
+    expect(csv).toContain(',passive,N/A,');
+    expect(csv).toContain(',active,15,');
+  });
+
+  it('preserves studyMode on timer finalize and defaults questionsSolved to null (N/A)', () => {
+    const active = createActiveSession({
+      subjectId: 'sub-varc',
+      topicId: 'top-varc-1',
+      subjectName: 'VARC',
+      topicName: 'Reading Comprehension',
+      sessionType: 'stopwatch',
+      studyMode: 'passive',
+      nowMs: 1_700_000_000_000,
+    });
+    const fin = finalizeActiveSession(active, 1_700_000_000_000 + MS_PER_HOUR);
+    expect(fin.studyMode).toBe('passive');
+    expect(fin.questionsSolved).toBeNull();
+  });
+});
+
+import {
+  calculateAchievements,
+  calculateMostQuestionsInOneDay,
+  calculateXpAndLevel,
+  XP_RULES,
+} from '../gamification';
+import {
+  calculateBestWeeklyCompletionRate,
+  calculateTaskCompletionStreak,
+  calculateTaskPerformance,
+} from '../plannerAnalytics';
+import { StudyTask } from '../../types';
+
+function makeTask(overrides: Partial<StudyTask> = {}): StudyTask {
+  return {
+    id: `tsk-${Math.random().toString(36).slice(2, 8)}`,
+    title: 'Practice Quant',
+    subjectId: 'sub-quant',
+    topicId: 'top-quant-1',
+    subjectName: 'Quant',
+    topicName: 'Percentages',
+    scheduledDate: '2026-05-10',
+    plannedDurationMin: 60,
+    priority: 'medium',
+    status: 'not_started',
+    notes: '',
+    recurrence: 'none',
+    createdAt: '2026-05-10T00:00:00.000Z',
+    updatedAt: '2026-05-10T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('Phase III: Planner completion rate, distinct streaks & gamification', () => {
+  it('computes Completion Rate = Completed Due / Total Due (incl. skipped & overdue, excl. future)', () => {
+    const tasks: StudyTask[] = [
+      makeTask({ id: 't1', scheduledDate: '2026-05-08', status: 'completed' }),
+      makeTask({ id: 't2', scheduledDate: '2026-05-09', status: 'skipped' }),
+      makeTask({ id: 't3', scheduledDate: '2026-05-09', status: 'not_started' }), // overdue
+      makeTask({ id: 't4', scheduledDate: '2026-05-10', status: 'completed' }),
+      makeTask({ id: 't5', scheduledDate: '2026-05-12', status: 'not_started' }), // future -> EXCLUDED
+    ];
+
+    const perf = calculateTaskPerformance(tasks, [], '2026-05-04', '2026-05-12', '2026-05-10');
+    expect(perf.totalDue).toBe(4);
+    expect(perf.completed).toBe(2);
+    expect(perf.skipped).toBe(1);
+    expect(perf.overdue).toBe(1);
+    expect(perf.completionRatePct).toBe(50);
+  });
+
+  it('tracks task-completion streak separately and ignores future tasks', () => {
+    const tasks: StudyTask[] = [
+      makeTask({ id: 'a', scheduledDate: '2026-05-08', status: 'completed' }),
+      makeTask({ id: 'b', scheduledDate: '2026-05-09', status: 'completed' }),
+      makeTask({ id: 'c', scheduledDate: '2026-05-12', status: 'completed' }), // future
+    ];
+    const streak = calculateTaskCompletionStreak(tasks, '2026-05-10');
+    expect(streak.current).toBe(2);
+    expect(streak.longest).toBe(2);
+
+    const best = calculateBestWeeklyCompletionRate(tasks, [], '2026-05-10');
+    expect(best?.ratePct).toBe(100);
+  });
+
+  it('caps daily XP deterministically and computes Roman-numeral levels & achievements', () => {
+    const day = new Date(2026, 4, 10, 0, 0).getTime();
+    const longActive = makeSession({
+      id: 'xp-long',
+      studyMode: 'active',
+      startTime: day + 6 * MS_PER_HOUR,
+      endTime: day + 18 * MS_PER_HOUR,
+      focusedDurationMs: 12 * MS_PER_HOUR, // exceeds 8h cap
+      questionsSolved: 150, // exceeds 100 Qs cap
+    });
+    const completedTask = makeTask({ id: 'xp-task', status: 'completed' });
+
+    const xp = calculateXpAndLevel([longActive], [completedTask], 10);
+    expect(xp.activeStudyXp).toBe(XP_RULES.activeDailyCap);
+    expect(xp.questionsXp).toBe(XP_RULES.questionDailyCap);
+    expect(xp.tasksXp).toBe(XP_RULES.perCompletedTask);
+    expect(xp.vocabXp).toBe(10 * XP_RULES.perVocabReview);
+    expect(xp.currentLevel.roman).toBe('II'); // 570 XP >= 500
+
+    // Same input always yields identical XP (zero duplicate award risk)
+    const xpAgain = calculateXpAndLevel([longActive], [completedTask], 10);
+    expect(xpAgain.totalXp).toBe(xp.totalXp);
+
+    const achievements = calculateAchievements([longActive], DEFAULT_SUBJECTS, '2026-05-10');
+    expect(achievements.find((a) => a.id === 'h-10')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'q-100')?.unlocked).toBe(true);
+
+    const bestQ = calculateMostQuestionsInOneDay([longActive], '2026-05-10');
+    expect(bestQ?.count).toBe(150);
+  });
+});
+
+import { calculateVocabStats, createVocabWord, parseVocabImport, scheduleNextReview } from '../srs';
+
+describe('Phase IV: Vocabulary SRS & bulk import', () => {
+  it('advances spaced repetition intervals correctly on known/need_revision/again', () => {
+    const word = createVocabWord(
+      { word: 'Ephemeral', meaning: 'Lasting a very short time', synonyms: ['fleeting'] },
+      '2026-05-10'
+    );
+    expect(word.dueDate).toBe('2026-05-10');
+    expect(word.status).toBe('new');
+
+    const r1 = scheduleNextReview(word, 'known', '2026-05-10');
+    expect(r1.updatedWord.intervalDays).toBe(1);
+    expect(r1.updatedWord.dueDate).toBe('2026-05-11');
+
+    const r2 = scheduleNextReview(r1.updatedWord, 'known', '2026-05-11');
+    expect(r2.updatedWord.intervalDays).toBe(4);
+    expect(r2.updatedWord.status).toBe('learned');
+
+    const r3 = scheduleNextReview(r2.updatedWord, 'again', '2026-05-15');
+    expect(r3.updatedWord.intervalDays).toBe(1);
+    expect(r3.updatedWord.lapses).toBe(1);
+    expect(r3.updatedWord.status).toBe('revision');
+
+    const stats = calculateVocabStats([r3.updatedWord], [r1.reviewLog, r2.reviewLog, r3.reviewLog], '2026-05-16');
+    expect(stats.dueToday).toBe(1);
+    expect(stats.needRevision).toBe(1);
+    expect(stats.totalReviews).toBe(3);
+  });
+
+  it('imports CSV and JSON vocabulary lists and skips duplicates', () => {
+    const existing = [createVocabWord({ word: 'Laconic', meaning: 'Using few words' }, '2026-05-10')];
+
+    const csv = [
+      'word,meaning,pronunciation,synonyms,antonyms,example,category,difficulty',
+      'Laconic,Duplicate entry,,,verbose,,,easy',
+      'Ubiquitous,"Present, appearing everywhere",,omnipresent;pervasive,rare,"Smartphones are ubiquitous.",General,medium',
+    ].join('\n');
+
+    const csvRes = parseVocabImport(csv, existing, '2026-05-10');
+    expect(csvRes.valid).toBe(true);
+    expect(csvRes.words).toHaveLength(1);
+    expect(csvRes.skipped).toBe(1);
+    expect(csvRes.words[0].meaning).toBe('Present, appearing everywhere');
+    expect(csvRes.words[0].synonyms).toEqual(['omnipresent', 'pervasive']);
+
+    const jsonRes = parseVocabImport(
+      JSON.stringify([{ word: 'Sycophant', meaning: 'Self-seeking flatterer', difficulty: 'hard' }]),
+      existing,
+      '2026-05-10'
+    );
+    expect(jsonRes.valid).toBe(true);
+    expect(jsonRes.words).toHaveLength(1);
+    expect(jsonRes.words[0].difficulty).toBe('hard');
+  });
+
+  it('keeps v1 backups valid while v2 backups preserve vocab words and reviews', () => {
+    const w = createVocabWord({ word: 'Cogent', meaning: 'Clear and convincing' }, '2026-05-10');
+    const v2 = createBackupPayload({
+      sessions: [],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+      vocabWords: [w],
+      vocabReviews: [],
+    });
+    const parsed = validateBackupJson(JSON.stringify(v2));
+    expect(parsed.valid).toBe(true);
+    expect(parsed.backup?.data.vocabWords).toHaveLength(1);
   });
 });
