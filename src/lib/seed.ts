@@ -1,0 +1,102 @@
+import { AppSettings, PomodoroPreset, Subject, Topic } from '../types';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  displayName: 'Aspirant',
+  dailyTargetHours: 6,
+  theme: 'dark',
+  pomodoroFocusMinutes: 50,
+  pomodoroBreakMinutes: 10,
+  countdownDefaultMinutes: 60,
+  notificationsEnabled: true,
+  soundAlertEnabled: true,
+  examLabel: 'CAT 2027',
+  examDate: '2027-11-28',
+};
+
+export const POMODORO_PRESETS: PomodoroPreset[] = [
+  { id: '25-5', label: '25 / 5', focusMinutes: 25, breakMinutes: 5 },
+  { id: '50-10', label: '50 / 10', focusMinutes: 50, breakMinutes: 10 },
+  { id: '90-15', label: '90 / 15', focusMinutes: 90, breakMinutes: 15 },
+];
+
+export const DAILY_TARGET_OPTIONS = [2, 4, 6, 8, 10, 12];
+
+export const DEFAULT_SUBJECTS: Subject[] = [
+  { id: 'sub-quant', name: 'Quant', isDefault: true, isCoreCat: true, sortOrder: 1, createdAt: '2026-01-01T00:00:00.000Z' },
+  { id: 'sub-varc', name: 'VARC', isDefault: true, isCoreCat: true, sortOrder: 2, createdAt: '2026-01-01T00:00:00.000Z' },
+  { id: 'sub-dilr', name: 'DILR', isDefault: true, isCoreCat: true, sortOrder: 3, createdAt: '2026-01-01T00:00:00.000Z' },
+  { id: 'sub-mock', name: 'Mock Test', isDefault: true, isCoreCat: false, sortOrder: 4, createdAt: '2026-01-01T00:00:00.000Z' },
+  { id: 'sub-revision', name: 'Revision', isDefault: true, isCoreCat: false, sortOrder: 5, createdAt: '2026-01-01T00:00:00.000Z' },
+  { id: 'sub-general', name: 'General Study', isDefault: true, isCoreCat: false, sortOrder: 6, createdAt: '2026-01-01T00:00:00.000Z' },
+];
+
+const topicSeed = (subjectId: string, prefix: string, names: string[]): Topic[] =>
+  names.map((name, i) => ({
+    id: `top-${prefix}-${i + 1}`,
+    subjectId,
+    name,
+    isDefault: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  }));
+
+export const DEFAULT_TOPICS: Topic[] = [
+  ...topicSeed('sub-quant', 'quant', [
+    'Percentages',
+    'Profit and Loss',
+    'Ratio and Proportion',
+    'Averages',
+    'Time and Work',
+    'Time, Speed and Distance',
+    'Number System',
+    'Algebra',
+    'Geometry',
+    'Modern Mathematics',
+  ]),
+  ...topicSeed('sub-varc', 'varc', [
+    'Reading Comprehension',
+    'Para Jumbles',
+    'Para Summary',
+    'Odd One Out',
+    'Vocabulary',
+    'Reading Practice',
+  ]),
+  ...topicSeed('sub-dilr', 'dilr', [
+    'Tables',
+    'Bar Graphs',
+    'Pie Charts',
+    'Arrangements',
+    'Games and Tournaments',
+    'Logical Reasoning',
+    'Caselets',
+  ]),
+  ...topicSeed('sub-mock', 'mock', [
+    'Full Length Mock',
+    'Sectional Mock - Quant',
+    'Sectional Mock - VARC',
+    'Sectional Mock - DILR',
+    'Mock Analysis',
+  ]),
+  ...topicSeed('sub-revision', 'rev', [
+    'Formula Revision',
+    'Error Log Review',
+    'Previous Year Questions',
+    'Mixed Practice',
+  ]),
+  ...topicSeed('sub-general', 'gen', [
+    'Study Planning',
+    'Concept Lectures',
+    'General Practice',
+    'Speed Drills',
+  ]),
+];
+
+// Monochromatic palette for charts (brightest to darker grey)
+export const CHART_SHADES = [
+  '#ffffff',
+  '#d4d4d4',
+  '#a3a3a3',
+  '#737373',
+  '#525252',
+  '#3f3f46',
+  '#27272a',
+];

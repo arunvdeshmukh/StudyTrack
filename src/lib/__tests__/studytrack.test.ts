@@ -1,0 +1,330 @@
+import { describe, expect, it } from 'vitest';
+import {
+  calculateMilestones,
+  calculatePercentChange,
+  calculatePersonalRecords,
+  calculateRangeTotals,
+  calculateStreaks,
+  calculateSubjectBreakdown,
+  generateInsights,
+  getHeatmapLevel,
+} from '../analytics';
+import {
+  createBackupPayload,
+  generateSessionsCsv,
+  mergeSessionsDeduplicated,
+  validateBackupJson,
+} from '../backup';
+import {
+  MS_PER_HOUR,
+  MS_PER_MINUTE,
+  splitSessionByDay,
+} from '../dateUtils';
+import { DEFAULT_SETTINGS, DEFAULT_SUBJECTS, DEFAULT_TOPICS } from '../seed';
+import {
+  calculateFocusedMs,
+  calculateRemainingMs,
+  createActiveSession,
+  finalizeActiveSession,
+  isDuplicateSession,
+  pauseActiveSession,
+  resumeActiveSession,
+  transitionPomodoroPhase,
+} from '../timerEngine';
+import { StudySession } from '../../types';
+
+function makeSession(overrides: Partial<StudySession> = {}): StudySession {
+  const start = new Date(2026, 4, 10, 9, 0, 0).getTime();
+  const end = start + 60 * MS_PER_MINUTE;
+  return {
+    id: `ses-${Math.random().toString(36).slice(2, 8)}`,
+    subjectId: 'sub-quant',
+    topicId: 'top-quant-1',
+    subjectName: 'Quant',
+    topicName: 'Percentages',
+    startTime: start,
+    endTime: end,
+    focusedDurationMs: 60 * MS_PER_MINUTE,
+    pausedDurationMs: 0,
+    pauses: [],
+    sessionType: 'stopwatch',
+    notes: '',
+    createdAt: new Date(start).toISOString(),
+    updatedAt: new Date(end).toISOString(),
+    isManual: false,
+    ...overrides,
+  };
+}
+
+describe('Timer Engine', () => {
+  it('calculates focused duration accurately across multiple pauses and background time', () => {
+    const t0 = 1_700_000_000_000;
+    let active = createActiveSession({
+      subjectId: 'sub-varc',
+      topicId: 'top-varc-1',
+      subjectName: 'VARC',
+      topicName: 'Reading Comprehension',
+      sessionType: 'stopwatch',
+      nowMs: t0,
+    });
+
+    // Study 20m, pause 10m, study 40m (simulate switching to YouTube for 1h10m total elapsed)
+    active = pauseActiveSession(active, t0 + 20 * MS_PER_MINUTE);
+    active = resumeActiveSession(active, t0 + 30 * MS_PER_MINUTE);
+    // Another pause 5m
+    active = pauseActiveSession(active, t0 + 50 * MS_PER_MINUTE);
+    active = resumeActiveSession(active, t0 + 55 * MS_PER_MINUTE);
+
+    const endMs = t0 + 75 * MS_PER_MINUTE; // 75m wall elapsed - 15m paused = 60m focused
+    const focused = calculateFocusedMs(active, endMs);
+    expect(focused).toBe(60 * MS_PER_MINUTE);
+
+    const finalized = finalizeActiveSession(active, endMs);
+    expect(finalized.id).toBe(active.id);
+    expect(finalized.focusedDurationMs).toBe(60 * MS_PER_MINUTE);
+    expect(finalized.pausedDurationMs).toBe(15 * MS_PER_MINUTE);
+    expect(finalized.subjectName).toBe('VARC');
+  });
+
+  it('uses Android monotonic clock delta when available and consistent', () => {
+    const t0 = 1_700_000_000_000;
+    const m0 = 500_000;
+    const active = createActiveSession({
+      subjectId: 'sub-quant',
+      topicId: 'top-quant-1',
+      subjectName: 'Quant',
+      topicName: 'Percentages',
+      sessionType: 'stopwatch',
+      nowMs: t0,
+      monotonicMs: m0,
+    });
+
+    // Wall clock jumped by 2 minutes, monotonic elapsed cleanly 60m
+    const focused = calculateFocusedMs(active, t0 + 62 * MS_PER_MINUTE, m0 + 60 * MS_PER_MINUTE);
+    expect(focused).toBe(60 * MS_PER_MINUTE);
+  });
+
+  it('excludes Pomodoro break time from focused study time', () => {
+    const t0 = 1_700_000_000_000;
+    let active = createActiveSession({
+      subjectId: 'sub-dilr',
+      topicId: 'top-dilr-1',
+      subjectName: 'DILR',
+      topicName: 'Tables',
+      sessionType: 'pomodoro',
+      nowMs: t0,
+      targetDurationMs: 25 * MS_PER_MINUTE,
+      breakDurationMs: 5 * MS_PER_MINUTE,
+    });
+
+    // Finish 25m focus, transition to 5m break
+    active = transitionPomodoroPhase(active, t0 + 25 * MS_PER_MINUTE);
+    expect(active.pomodoroPhase).toBe('break');
+    expect(calculateFocusedMs(active, t0 + 29 * MS_PER_MINUTE)).toBe(25 * MS_PER_MINUTE);
+
+    // Transition back to focus cycle 2 and study 10m more
+    active = transitionPomodoroPhase(active, t0 + 30 * MS_PER_MINUTE);
+    expect(active.pomodoroPhase).toBe('focus');
+    expect(active.pomodoroCycle).toBe(2);
+    expect(calculateFocusedMs(active, t0 + 40 * MS_PER_MINUTE)).toBe(35 * MS_PER_MINUTE);
+  });
+
+  it('tracks countdown remaining time accurately', () => {
+    const t0 = 1_700_000_000_000;
+    const active = createActiveSession({
+      subjectId: 'sub-quant',
+      topicId: 'top-quant-2',
+      subjectName: 'Quant',
+      topicName: 'Profit and Loss',
+      sessionType: 'countdown',
+      nowMs: t0,
+      targetDurationMs: 45 * MS_PER_MINUTE,
+    });
+
+    expect(calculateRemainingMs(active, t0 + 15 * MS_PER_MINUTE)).toBe(30 * MS_PER_MINUTE);
+    expect(calculateRemainingMs(active, t0 + 60 * MS_PER_MINUTE)).toBe(0);
+    expect(calculateFocusedMs(active, t0 + 60 * MS_PER_MINUTE)).toBe(45 * MS_PER_MINUTE);
+  });
+
+  it('prevents duplicate session records', () => {
+    const s1 = makeSession({ id: 'ses-1' });
+    const dupId = makeSession({ id: 'ses-1' });
+    const dupLogical = makeSession({ id: 'ses-2' });
+    const distinct = makeSession({ id: 'ses-3', subjectId: 'sub-varc' });
+
+    expect(isDuplicateSession(dupId, [s1])).toBe(true);
+    expect(isDuplicateSession(dupLogical, [s1])).toBe(true);
+    expect(isDuplicateSession(distinct, [s1])).toBe(false);
+  });
+});
+
+describe('Midnight Session Splitting', () => {
+  it('splits an 11:30 PM to 12:30 AM session 30m/30m across both calendar days', () => {
+    const start = new Date(2026, 4, 10, 23, 30, 0).getTime();
+    const end = new Date(2026, 4, 11, 0, 30, 0).getTime();
+    const s = makeSession({
+      id: 'ses-midnight',
+      startTime: start,
+      endTime: end,
+      focusedDurationMs: 60 * MS_PER_MINUTE,
+    });
+
+    const segments = splitSessionByDay(s);
+    expect(segments).toHaveLength(2);
+    expect(segments[0].dateKey).toBe('2026-05-10');
+    expect(segments[0].durationMs).toBe(30 * MS_PER_MINUTE);
+    expect(segments[1].dateKey).toBe('2026-05-11');
+    expect(segments[1].durationMs).toBe(30 * MS_PER_MINUTE);
+    // Original record untouched
+    expect(s.focusedDurationMs).toBe(60 * MS_PER_MINUTE);
+  });
+
+  it('excludes pauses on the exact day they occurred when splitting across midnight', () => {
+    const start = new Date(2026, 4, 10, 23, 0, 0).getTime();
+    const end = new Date(2026, 4, 11, 1, 0, 0).getTime();
+    // 30m pause on day 1 (23:15 to 23:45) => Day 1: 30m, Day 2: 60m, total 90m
+    const s = makeSession({
+      startTime: start,
+      endTime: end,
+      focusedDurationMs: 90 * MS_PER_MINUTE,
+      pausedDurationMs: 30 * MS_PER_MINUTE,
+      pauses: [
+        {
+          pausedAt: new Date(2026, 4, 10, 23, 15, 0).getTime(),
+          resumedAt: new Date(2026, 4, 10, 23, 45, 0).getTime(),
+        },
+      ],
+    });
+
+    const segments = splitSessionByDay(s);
+    expect(segments).toHaveLength(2);
+    expect(segments[0].durationMs).toBe(30 * MS_PER_MINUTE);
+    expect(segments[1].durationMs).toBe(60 * MS_PER_MINUTE);
+  });
+});
+
+describe('Heatmap exact intensity levels', () => {
+  it('maps exact study hour boundaries to levels 0–6', () => {
+    expect(getHeatmapLevel(0)).toBe(0);
+    expect(getHeatmapLevel(0.5 * MS_PER_HOUR)).toBe(1);
+    expect(getHeatmapLevel(0.99 * MS_PER_HOUR)).toBe(1);
+    expect(getHeatmapLevel(1.0 * MS_PER_HOUR)).toBe(2);
+    expect(getHeatmapLevel(1.99 * MS_PER_HOUR)).toBe(2);
+    expect(getHeatmapLevel(2.0 * MS_PER_HOUR)).toBe(3);
+    expect(getHeatmapLevel(3.99 * MS_PER_HOUR)).toBe(3);
+    expect(getHeatmapLevel(4.0 * MS_PER_HOUR)).toBe(4);
+    expect(getHeatmapLevel(5.99 * MS_PER_HOUR)).toBe(4);
+    expect(getHeatmapLevel(6.0 * MS_PER_HOUR)).toBe(5);
+    expect(getHeatmapLevel(7.99 * MS_PER_HOUR)).toBe(5);
+    expect(getHeatmapLevel(8.0 * MS_PER_HOUR)).toBe(6);
+    expect(getHeatmapLevel(12 * MS_PER_HOUR)).toBe(6);
+  });
+});
+
+describe('Streaks, Records, Milestones & Analytics', () => {
+  it('calculates current and longest streaks ignoring future dates', () => {
+    const sessions = [
+      makeSession({ id: 'a', startTime: new Date(2026, 4, 1, 9, 0).getTime(), endTime: new Date(2026, 4, 1, 10, 0).getTime() }),
+      makeSession({ id: 'b', startTime: new Date(2026, 4, 2, 9, 0).getTime(), endTime: new Date(2026, 4, 2, 10, 0).getTime() }),
+      makeSession({ id: 'c', startTime: new Date(2026, 4, 3, 9, 0).getTime(), endTime: new Date(2026, 4, 3, 10, 0).getTime() }),
+      makeSession({ id: 'd', startTime: new Date(2026, 4, 4, 9, 0).getTime(), endTime: new Date(2026, 4, 4, 10, 0).getTime() }),
+      // current streak ending yesterday (May 9) while today is May 10
+      makeSession({ id: 'e', startTime: new Date(2026, 4, 8, 9, 0).getTime(), endTime: new Date(2026, 4, 8, 10, 0).getTime() }),
+      makeSession({ id: 'f', startTime: new Date(2026, 4, 9, 9, 0).getTime(), endTime: new Date(2026, 4, 9, 10, 0).getTime() }),
+      // future date May 15 must NOT count
+      makeSession({ id: 'future', startTime: new Date(2026, 4, 15, 9, 0).getTime(), endTime: new Date(2026, 4, 15, 10, 0).getTime() }),
+    ];
+
+    const streaks = calculateStreaks(sessions, '2026-05-10');
+    expect(streaks.currentStreak).toBe(2);
+    expect(streaks.longestStreak).toBe(4);
+    expect(streaks.totalStudyDays).toBe(6);
+  });
+
+  it('breaks Most Consistent Week ties using higher total focused hours', () => {
+    const sessions = [
+      // Week of May 4 (Mon-Tue: 2 active days, 2h total)
+      makeSession({ id: 'w1a', startTime: new Date(2026, 4, 4, 9, 0).getTime(), endTime: new Date(2026, 4, 4, 10, 0).getTime(), focusedDurationMs: MS_PER_HOUR }),
+      makeSession({ id: 'w1b', startTime: new Date(2026, 4, 5, 9, 0).getTime(), endTime: new Date(2026, 4, 5, 10, 0).getTime(), focusedDurationMs: MS_PER_HOUR }),
+      // Week of May 11 (Mon-Tue: 2 active days, 5h total) -> SHOULD WIN tie-break!
+      makeSession({ id: 'w2a', startTime: new Date(2026, 4, 11, 9, 0).getTime(), endTime: new Date(2026, 4, 11, 12, 0).getTime(), focusedDurationMs: 3 * MS_PER_HOUR }),
+      makeSession({ id: 'w2b', startTime: new Date(2026, 4, 12, 9, 0).getTime(), endTime: new Date(2026, 4, 12, 11, 0).getTime(), focusedDurationMs: 2 * MS_PER_HOUR }),
+    ];
+
+    const records = calculatePersonalRecords(sessions, DEFAULT_SUBJECTS, '2026-05-15');
+    expect(records.mostConsistentWeek?.weekStart).toBe('2026-05-11');
+    expect(records.mostConsistentWeek?.activeDays).toBe(2);
+    expect(records.mostConsistentWeek?.durationMs).toBe(5 * MS_PER_HOUR);
+    expect(records.longestSession?.focusedDurationMs).toBe(3 * MS_PER_HOUR);
+  });
+
+  it('computes subject breakdown, range totals, percent change, milestones, and insights', () => {
+    const sessions = [
+      makeSession({ id: 's1', subjectId: 'sub-quant', subjectName: 'Quant', startTime: new Date(2026, 4, 10, 9, 0).getTime(), endTime: new Date(2026, 4, 10, 12, 0).getTime(), focusedDurationMs: 3 * MS_PER_HOUR }),
+      makeSession({ id: 's2', subjectId: 'sub-varc', subjectName: 'VARC', startTime: new Date(2026, 4, 10, 14, 0).getTime(), endTime: new Date(2026, 4, 10, 16, 0).getTime(), focusedDurationMs: 2 * MS_PER_HOUR }),
+      makeSession({ id: 's3', subjectId: 'sub-dilr', subjectName: 'DILR', startTime: new Date(2026, 4, 11, 9, 0).getTime(), endTime: new Date(2026, 4, 11, 14, 0).getTime(), focusedDurationMs: 5 * MS_PER_HOUR }),
+    ];
+
+    const breakdown = calculateSubjectBreakdown(sessions, DEFAULT_SUBJECTS);
+    expect(breakdown[0].subjectName).toBe('DILR');
+    expect(Math.round(breakdown[0].percentage)).toBe(50);
+
+    const totals = calculateRangeTotals(sessions, '2026-05-10', '2026-05-11');
+    expect(totals.totalMs).toBe(10 * MS_PER_HOUR);
+    expect(totals.sessionCount).toBe(3);
+
+    expect(calculatePercentChange(150, 100)).toBe(50);
+    expect(calculatePercentChange(50, 0)).toBeNull();
+
+    const milestones = calculateMilestones(10 * MS_PER_HOUR, 3, 7);
+    expect(milestones.find((m) => m.id === 'first-session')?.unlocked).toBe(true);
+    expect(milestones.find((m) => m.id === '10h')?.unlocked).toBe(true);
+    expect(milestones.find((m) => m.id === '7d-streak')?.unlocked).toBe(true);
+    expect(milestones.find((m) => m.id === '50h')?.unlocked).toBe(false);
+
+    const insights = generateInsights(sessions, DEFAULT_SUBJECTS, '2026-05-11');
+    expect(insights.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Backup Validation, Restore Deduplication & CSV Export', () => {
+  it('validates real backups and rejects invalid files', () => {
+    const payload = createBackupPayload({
+      sessions: [makeSession({ id: 's-backup' })],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+    });
+
+    const validRes = validateBackupJson(JSON.stringify(payload));
+    expect(validRes.valid).toBe(true);
+    expect(validRes.summary?.sessions).toBe(1);
+
+    expect(validateBackupJson('').valid).toBe(false);
+    expect(validateBackupJson('not json').valid).toBe(false);
+    expect(validateBackupJson(JSON.stringify({ app: 'OtherApp', data: {} })).valid).toBe(false);
+    expect(validateBackupJson(JSON.stringify({ app: 'StudyTrack', data: { sessions: 'bad' } })).valid).toBe(false);
+  });
+
+  it('merges sessions without duplicates and exports valid CSV', () => {
+    const s1 = makeSession({ id: 's1', notes: 'Solved 20 Qs, reviewed formulas' });
+    const s1Dup = makeSession({ id: 's1-copy' }); // same subject/topic/time
+    const s2 = makeSession({
+      id: 's2',
+      subjectId: 'sub-varc',
+      subjectName: 'VARC',
+      startTime: new Date(2026, 4, 11, 9, 0).getTime(),
+      endTime: new Date(2026, 4, 11, 10, 0).getTime(),
+    });
+
+    const merged = mergeSessionsDeduplicated([s1], [s1Dup, s2]);
+    expect(merged.added).toBe(1);
+    expect(merged.merged).toHaveLength(2);
+
+    const csv = generateSessionsCsv([s1]);
+    expect(csv).toContain('Subject,Topic');
+    expect(csv).toContain('"Solved 20 Qs, reviewed formulas"');
+  });
+});

@@ -1,0 +1,163 @@
+export type SessionType = 'stopwatch' | 'pomodoro' | 'countdown' | 'manual';
+
+export type TaskPriority = 'low' | 'medium' | 'high';
+
+export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
+
+export type RecurrenceType = 'none' | 'daily' | 'weekdays' | 'weekly';
+
+export interface Subject {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  isCoreCat: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface Topic {
+  id: string;
+  subjectId: string;
+  name: string;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface PauseInterval {
+  pausedAt: number; // wall-clock ms
+  resumedAt: number | null; // null while currently paused
+  pausedMonotonicMs?: number | null;
+  resumedMonotonicMs?: number | null;
+}
+
+export interface StudySession {
+  id: string;
+  subjectId: string;
+  topicId: string;
+  subjectName: string; // snapshot for resilience
+  topicName: string;   // snapshot for resilience
+  startTime: number;   // epoch ms
+  endTime: number;     // epoch ms
+  focusedDurationMs: number; // net focused ms (excludes pauses & breaks)
+  pausedDurationMs: number;
+  pauses: PauseInterval[];
+  sessionType: SessionType;
+  notes: string;
+  linkedTaskId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  isManual: boolean;
+}
+
+export interface ActiveSession {
+  id: string;
+  subjectId: string;
+  topicId: string;
+  subjectName: string;
+  topicName: string;
+  sessionType: Exclude<SessionType, 'manual'>;
+  startedAt: number; // wall-clock epoch ms
+  startedMonotonicMs: number | null; // Android SystemClock.elapsedRealtime() at start
+  isPaused: boolean;
+  pauses: PauseInterval[];
+  // Pomodoro / Countdown metadata
+  targetDurationMs: number | null; // countdown duration OR pomodoro focus duration
+  breakDurationMs: number | null;  // pomodoro break duration
+  pomodoroPhase: 'focus' | 'break';
+  pomodoroCycle: number;
+  phaseStartedAt: number;
+  phasePausedMs: number; // accumulated pause within current phase
+  completedFocusMs: number; // accumulated completed focus ms across previous pomodoro cycles
+  phaseElapsedAtPause?: number;
+  linkedTaskId?: string | null;
+  notes: string;
+  alertFired?: boolean;
+}
+
+export interface StudyTask {
+  id: string;
+  title: string;
+  subjectId: string;
+  topicId: string;
+  subjectName: string;
+  topicName: string;
+  scheduledDate: string; // YYYY-MM-DD local date
+  plannedDurationMin: number;
+  priority: TaskPriority;
+  status: TaskStatus;
+  notes: string;
+  recurrence: RecurrenceType;
+  recurrenceGroupId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyTargetRecord {
+  date: string; // YYYY-MM-DD
+  targetMinutes: number;
+}
+
+export interface PomodoroPreset {
+  id: string;
+  label: string;
+  focusMinutes: number;
+  breakMinutes: number;
+}
+
+export interface AppSettings {
+  displayName: string;
+  dailyTargetHours: number;
+  theme: 'dark' | 'light';
+  pomodoroFocusMinutes: number;
+  pomodoroBreakMinutes: number;
+  countdownDefaultMinutes: number;
+  notificationsEnabled: boolean;
+  soundAlertEnabled: boolean;
+  examLabel: string;
+  examDate: string; // YYYY-MM-DD optional target exam date
+}
+
+export interface BackupMetadata {
+  lastExportAt: string | null;
+  lastRestoreAt: string | null;
+  storageEngine: 'sqlite' | 'indexeddb';
+}
+
+export interface StudyTrackBackup {
+  app: 'StudyTrack';
+  version: number;
+  exportedAt: string;
+  data: {
+    sessions: StudySession[];
+    subjects: Subject[];
+    topics: Topic[];
+    tasks: StudyTask[];
+    dailyTargets: DailyTargetRecord[];
+    settings: AppSettings;
+  };
+}
+
+export type AppTab = 'home' | 'planner' | 'activity' | 'analytics' | 'profile';
+
+export type DateRangePreset =
+  | 'today'
+  | 'this_week'
+  | 'last_week'
+  | 'this_month'
+  | 'last_month'
+  | 'last_3_months'
+  | 'last_6_months'
+  | 'this_year'
+  | 'custom';
+
+export interface SplitSegment {
+  sessionId: string;
+  dateKey: string; // YYYY-MM-DD local date
+  subjectId: string;
+  subjectName: string;
+  topicId: string;
+  topicName: string;
+  durationMs: number;
+  startTime: number;
+  endTime: number;
+}
