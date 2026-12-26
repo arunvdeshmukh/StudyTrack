@@ -35,6 +35,7 @@ import {
 import { DAILY_TARGET_OPTIONS } from '../lib/seed';
 import { Modal } from '../components/ui/Modal';
 import { NotificationsAndQuotesSection } from '../components/settings/NotificationsAndQuotesSection';
+import { CloudSyncSection } from '../components/settings/CloudSyncSection';
 
 export const ProfileScreen: React.FC = () => {
   const {
@@ -639,6 +640,9 @@ export const ProfileScreen: React.FC = () => {
 
           {/* Notifications & Quotes */}
           <NotificationsAndQuotesSection />
+
+          {/* Google Auth & Cloud Sync */}
+          <CloudSyncSection />
 
           {/* Local Backup & Restore */}
           <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
