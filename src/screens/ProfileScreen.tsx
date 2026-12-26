@@ -44,6 +44,7 @@ export const ProfileScreen: React.FC = () => {
     subjects,
     topics,
     settings,
+    vocabReviews,
     backupMeta,
     updateSettings,
     setDailyTargetHours,
@@ -97,7 +98,10 @@ export const ProfileScreen: React.FC = () => {
     () => calculateBestWeeklyCompletionRate(tasks, validSessions, todayKey),
     [tasks, validSessions, todayKey]
   );
-  const xp = useMemo(() => calculateXpAndLevel(validSessions, tasks, 0), [validSessions, tasks]);
+  const xp = useMemo(
+    () => calculateXpAndLevel(validSessions, tasks, vocabReviews.length),
+    [validSessions, tasks, vocabReviews.length]
+  );
   const achievements = useMemo(
     () => calculateAchievements(validSessions, subjects, todayKey),
     [validSessions, subjects, todayKey]
@@ -229,6 +233,8 @@ export const ProfileScreen: React.FC = () => {
                 <span className="text-right text-text-primary">+{xp.tasksXp} XP</span>
                 <span className="text-text-muted">Mock analysis bonus</span>
                 <span className="text-right text-text-primary">+{xp.mockBonusXp} XP</span>
+                <span className="text-text-muted">Vocabulary reviews</span>
+                <span className="text-right text-text-primary">+{xp.vocabXp} XP</span>
               </div>
             )}
           </section>

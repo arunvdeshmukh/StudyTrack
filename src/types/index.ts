@@ -142,6 +142,40 @@ export interface BackupMetadata {
   storageEngine: 'sqlite' | 'indexeddb';
 }
 
+export type VocabDifficulty = 'easy' | 'medium' | 'hard';
+export type VocabReviewOutcome = 'again' | 'need_revision' | 'known';
+
+export interface VocabWord {
+  id: string;
+  word: string;
+  meaning: string;
+  pronunciation?: string;
+  synonyms: string[];
+  antonyms: string[];
+  example: string;
+  category?: string;
+  difficulty: VocabDifficulty;
+  // Spaced repetition state (SM-2 inspired)
+  easeFactor: number; // default 2.5
+  intervalDays: number; // 0 = new
+  repetitions: number;
+  lapses: number;
+  dueDate: string; // YYYY-MM-DD
+  status: 'new' | 'revision' | 'learned';
+  lastReviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VocabReviewLog {
+  id: string;
+  wordId: string;
+  outcome: VocabReviewOutcome;
+  reviewedAt: string; // ISO
+  previousIntervalDays: number;
+  newIntervalDays: number;
+}
+
 export interface StudyTrackBackup {
   app: 'StudyTrack';
   version: number;
@@ -153,6 +187,8 @@ export interface StudyTrackBackup {
     tasks: StudyTask[];
     dailyTargets: DailyTargetRecord[];
     settings: AppSettings;
+    vocabWords?: VocabWord[];
+    vocabReviews?: VocabReviewLog[];
   };
 }
 

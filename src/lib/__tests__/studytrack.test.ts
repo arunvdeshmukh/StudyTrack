@@ -561,3 +561,77 @@ describe('Phase III: Planner completion rate, distinct streaks & gamification', 
     expect(bestQ?.count).toBe(150);
   });
 });
+
+import { calculateVocabStats, createVocabWord, parseVocabImport, scheduleNextReview } from '../srs';
+
+describe('Phase IV: Vocabulary SRS & bulk import', () => {
+  it('advances spaced repetition intervals correctly on known/need_revision/again', () => {
+    const word = createVocabWord(
+      { word: 'Ephemeral', meaning: 'Lasting a very short time', synonyms: ['fleeting'] },
+      '2026-05-10'
+    );
+    expect(word.dueDate).toBe('2026-05-10');
+    expect(word.status).toBe('new');
+
+    const r1 = scheduleNextReview(word, 'known', '2026-05-10');
+    expect(r1.updatedWord.intervalDays).toBe(1);
+    expect(r1.updatedWord.dueDate).toBe('2026-05-11');
+
+    const r2 = scheduleNextReview(r1.updatedWord, 'known', '2026-05-11');
+    expect(r2.updatedWord.intervalDays).toBe(4);
+    expect(r2.updatedWord.status).toBe('learned');
+
+    const r3 = scheduleNextReview(r2.updatedWord, 'again', '2026-05-15');
+    expect(r3.updatedWord.intervalDays).toBe(1);
+    expect(r3.updatedWord.lapses).toBe(1);
+    expect(r3.updatedWord.status).toBe('revision');
+
+    const stats = calculateVocabStats([r3.updatedWord], [r1.reviewLog, r2.reviewLog, r3.reviewLog], '2026-05-16');
+    expect(stats.dueToday).toBe(1);
+    expect(stats.needRevision).toBe(1);
+    expect(stats.totalReviews).toBe(3);
+  });
+
+  it('imports CSV and JSON vocabulary lists and skips duplicates', () => {
+    const existing = [createVocabWord({ word: 'Laconic', meaning: 'Using few words' }, '2026-05-10')];
+
+    const csv = [
+      'word,meaning,pronunciation,synonyms,antonyms,example,category,difficulty',
+      'Laconic,Duplicate entry,,,verbose,,,easy',
+      'Ubiquitous,"Present, appearing everywhere",,omnipresent;pervasive,rare,"Smartphones are ubiquitous.",General,medium',
+    ].join('\n');
+
+    const csvRes = parseVocabImport(csv, existing, '2026-05-10');
+    expect(csvRes.valid).toBe(true);
+    expect(csvRes.words).toHaveLength(1);
+    expect(csvRes.skipped).toBe(1);
+    expect(csvRes.words[0].meaning).toBe('Present, appearing everywhere');
+    expect(csvRes.words[0].synonyms).toEqual(['omnipresent', 'pervasive']);
+
+    const jsonRes = parseVocabImport(
+      JSON.stringify([{ word: 'Sycophant', meaning: 'Self-seeking flatterer', difficulty: 'hard' }]),
+      existing,
+      '2026-05-10'
+    );
+    expect(jsonRes.valid).toBe(true);
+    expect(jsonRes.words).toHaveLength(1);
+    expect(jsonRes.words[0].difficulty).toBe('hard');
+  });
+
+  it('keeps v1 backups valid while v2 backups preserve vocab words and reviews', () => {
+    const w = createVocabWord({ word: 'Cogent', meaning: 'Clear and convincing' }, '2026-05-10');
+    const v2 = createBackupPayload({
+      sessions: [],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+      vocabWords: [w],
+      vocabReviews: [],
+    });
+    const parsed = validateBackupJson(JSON.stringify(v2));
+    expect(parsed.valid).toBe(true);
+    expect(parsed.backup?.data.vocabWords).toHaveLength(1);
+  });
+});

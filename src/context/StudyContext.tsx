@@ -27,6 +27,7 @@ import {
   resumeActiveSession,
   transitionPomodoroPhase,
 } from '../lib/timerEngine';
+import { createVocabWord, scheduleNextReview } from '../lib/srs';
 import {
   ActiveSession,
   AppSettings,
@@ -43,6 +44,10 @@ import {
   TaskPriority,
   TaskStatus,
   Topic,
+  VocabDifficulty,
+  VocabReviewLog,
+  VocabReviewOutcome,
+  VocabWord,
 } from '../types';
 
 export interface ToastMessage {
@@ -77,6 +82,8 @@ interface StudyContextValue {
   dailyTargets: DailyTargetRecord[];
   settings: AppSettings;
   backupMeta: BackupMetadata;
+  vocabWords: VocabWord[];
+  vocabReviews: VocabReviewLog[];
 
   // Timer UI flow
   showStartModal: boolean;
@@ -127,6 +134,22 @@ interface StudyContextValue {
   duplicateTask: (task: StudyTask) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
 
+  // Actions: Vocabulary
+  addVocabWord: (input: {
+    word: string;
+    meaning: string;
+    pronunciation?: string;
+    synonyms?: string[];
+    antonyms?: string[];
+    example?: string;
+    category?: string;
+    difficulty?: VocabDifficulty;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateVocabWord: (word: VocabWord) => Promise<void>;
+  deleteVocabWord: (id: string) => Promise<void>;
+  importVocabWords: (words: VocabWord[]) => Promise<void>;
+  reviewVocabWord: (wordId: string, outcome: VocabReviewOutcome) => Promise<VocabWord | null>;
+
   // Actions: Settings & Backup
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   setDailyTargetHours: (hours: number) => Promise<void>;
@@ -157,6 +180,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [tasks, setTasks] = useState<StudyTask[]>([]);
   const [dailyTargets, setDailyTargets] = useState<DailyTargetRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [vocabWords, setVocabWords] = useState<VocabWord[]>([]);
+  const [vocabReviews, setVocabReviews] = useState<VocabReviewLog[]>([]);
   const [backupMeta, setBackupMeta] = useState<BackupMetadata>({
     lastExportAt: null,
     lastRestoreAt: null,
@@ -230,6 +255,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTasks(data.tasks);
       setDailyTargets(data.dailyTargets);
       setSettings(data.settings);
+      setVocabWords(data.vocabWords || []);
+      setVocabReviews(data.vocabReviews || []);
       setBackupMeta(data.backupMeta);
       setReady(true);
 
@@ -737,9 +764,97 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [dailyTargets, settings.dailyTargetHours]
   );
 
+  const addVocabWord = useCallback(
+    async (input: {
+      word: string;
+      meaning: string;
+      pronunciation?: string;
+      synonyms?: string[];
+      antonyms?: string[];
+      example?: string;
+      category?: string;
+      difficulty?: VocabDifficulty;
+    }) => {
+      const adapter = storageRef.current;
+      if (!adapter) return { ok: false, error: 'Storage unavailable' };
+      const w = input.word.trim();
+      const m = input.meaning.trim();
+      if (!w || !m) return { ok: false, error: 'Word and meaning are required.' };
+      if (vocabWords.some((x) => x.word.toLowerCase() === w.toLowerCase())) {
+        return { ok: false, error: 'This word already exists in your vocabulary.' };
+      }
+      const created = createVocabWord({ ...input, word: w, meaning: m }, todayKey);
+      await adapter.saveVocabWord(created);
+      setVocabWords((prev) => [...prev, created].sort((a, b) => a.word.localeCompare(b.word)));
+      triggerHaptic('light');
+      showToast(`Added "${created.word}"`);
+      return { ok: true };
+    },
+    [vocabWords, todayKey, showToast]
+  );
+
+  const updateVocabWord = useCallback(
+    async (word: VocabWord) => {
+      const updated = { ...word, updatedAt: new Date().toISOString() };
+      await storageRef.current?.saveVocabWord(updated);
+      setVocabWords((prev) =>
+        prev.map((w) => (w.id === updated.id ? updated : w)).sort((a, b) => a.word.localeCompare(b.word))
+      );
+      showToast('Word updated');
+    },
+    [showToast]
+  );
+
+  const deleteVocabWord = useCallback(
+    async (id: string) => {
+      await storageRef.current?.deleteVocabWord(id);
+      setVocabWords((prev) => prev.filter((w) => w.id !== id));
+      setVocabReviews((prev) => prev.filter((r) => r.wordId !== id));
+      triggerHaptic('warning');
+      showToast('Word deleted');
+    },
+    [showToast]
+  );
+
+  const importVocabWords = useCallback(
+    async (incoming: VocabWord[]) => {
+      if (incoming.length === 0) return;
+      await storageRef.current?.saveVocabWordsBulk(incoming);
+      setVocabWords((prev) => [...prev, ...incoming].sort((a, b) => a.word.localeCompare(b.word)));
+      triggerHaptic('success');
+      showToast(`Imported ${incoming.length} words`);
+    },
+    [showToast]
+  );
+
+  const reviewVocabWord = useCallback(
+    async (wordId: string, outcome: VocabReviewOutcome): Promise<VocabWord | null> => {
+      const target = vocabWords.find((w) => w.id === wordId);
+      const adapter = storageRef.current;
+      if (!target || !adapter) return null;
+      const { updatedWord, reviewLog } = scheduleNextReview(target, outcome, todayKey);
+      await adapter.saveVocabWord(updatedWord);
+      await adapter.saveVocabReview(reviewLog);
+      setVocabWords((prev) => prev.map((w) => (w.id === updatedWord.id ? updatedWord : w)));
+      setVocabReviews((prev) => [reviewLog, ...prev]);
+      triggerHaptic(outcome === 'known' ? 'success' : 'light');
+      return updatedWord;
+    },
+    [vocabWords, todayKey]
+  );
+
   const exportJsonBackup = useCallback(async () => {
     try {
-      const payload = createBackupPayload({ sessions, subjects, topics, tasks, dailyTargets, settings });
+      const payload = createBackupPayload({
+        sessions,
+        subjects,
+        topics,
+        tasks,
+        dailyTargets,
+        settings,
+        vocabWords,
+        vocabReviews,
+      });
       const filename = `studytrack-backup-${todayKey}.json`;
       const res = await exportFile(filename, JSON.stringify(payload, null, 2), 'application/json');
       const nowIso = new Date().toISOString();
@@ -750,7 +865,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.error(err);
       showToast('Failed to export backup.', 'error');
     }
-  }, [sessions, subjects, topics, tasks, dailyTargets, settings, todayKey, showToast]);
+  }, [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, todayKey, showToast]);
 
   const exportCsvSessions = useCallback(async () => {
     try {
@@ -778,12 +893,16 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setTasks(backup.data.tasks);
         setDailyTargets(backup.data.dailyTargets);
         setSettings(backup.data.settings);
+        setVocabWords(backup.data.vocabWords || []);
+        setVocabReviews(backup.data.vocabReviews || []);
         addedSessions = backup.data.sessions.length;
       } else {
         const subMerge = mergeById(subjects, backup.data.subjects);
         const topMerge = mergeById(topics, backup.data.topics);
         const tskMerge = mergeById(tasks, backup.data.tasks);
         const sesMerge = mergeSessionsDeduplicated(sessions, backup.data.sessions);
+        const vwMerge = mergeById(vocabWords, backup.data.vocabWords || []);
+        const vrMerge = mergeById(vocabReviews, backup.data.vocabReviews || []);
 
         const dtMap = new Map<string, DailyTargetRecord>();
         for (const d of dailyTargets) dtMap.set(d.date, d);
@@ -797,6 +916,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           tasks: tskMerge.merged,
           dailyTargets: dtMerged,
           settings,
+          vocabWords: vwMerge.merged,
+          vocabReviews: vrMerge.merged,
         });
 
         setSessions([...sesMerge.merged].sort((a, b) => b.startTime - a.startTime));
@@ -804,6 +925,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setTopics(topMerge.merged);
         setTasks(tskMerge.merged);
         setDailyTargets(dtMerged);
+        setVocabWords(vwMerge.merged.sort((a, b) => a.word.localeCompare(b.word)));
+        setVocabReviews(vrMerge.merged.sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)));
         addedSessions = sesMerge.added;
       }
 
@@ -813,7 +936,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast(mode === 'replace' ? `Restored ${addedSessions} sessions` : `Merged ${addedSessions} new sessions`);
       return { addedSessions };
     },
-    [sessions, subjects, topics, tasks, dailyTargets, settings, showToast]
+    [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, showToast]
   );
 
   const deleteAllData = useCallback(async () => {
@@ -830,6 +953,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setTasks(fresh.tasks);
     setDailyTargets(fresh.dailyTargets);
     setSettings(fresh.settings);
+    setVocabWords(fresh.vocabWords || []);
+    setVocabReviews(fresh.vocabReviews || []);
     showToast('All study data deleted');
   }, [showToast]);
 
@@ -848,6 +973,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       dailyTargets,
       settings,
       backupMeta,
+      vocabWords,
+      vocabReviews,
       showStartModal,
       openStartModal,
       closeStartModal,
@@ -876,6 +1003,11 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTaskStatus,
       duplicateTask,
       deleteTask,
+      addVocabWord,
+      updateVocabWord,
+      deleteVocabWord,
+      importVocabWords,
+      reviewVocabWord,
       updateSettings,
       setDailyTargetHours,
       getTargetMinutesForDate,
@@ -899,6 +1031,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       dailyTargets,
       settings,
       backupMeta,
+      vocabWords,
+      vocabReviews,
       showStartModal,
       openStartModal,
       closeStartModal,
@@ -926,6 +1060,11 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTaskStatus,
       duplicateTask,
       deleteTask,
+      addVocabWord,
+      updateVocabWord,
+      deleteVocabWord,
+      importVocabWords,
+      reviewVocabWord,
       updateSettings,
       setDailyTargetHours,
       getTargetMinutesForDate,

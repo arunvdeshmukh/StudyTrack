@@ -9,11 +9,13 @@ import {
   StudyTrackBackup,
   Subject,
   Topic,
+  VocabReviewLog,
+  VocabWord,
 } from '../types';
 import { formatDuration, formatTimeOfDay, toDateKey } from './dateUtils';
 import { DEFAULT_SETTINGS } from './seed';
 
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 
 export function createBackupPayload(data: {
   sessions: StudySession[];
@@ -22,6 +24,8 @@ export function createBackupPayload(data: {
   tasks: StudyTask[];
   dailyTargets: DailyTargetRecord[];
   settings: AppSettings;
+  vocabWords?: VocabWord[];
+  vocabReviews?: VocabReviewLog[];
 }): StudyTrackBackup {
   return {
     app: 'StudyTrack',
@@ -97,6 +101,8 @@ export function validateBackupJson(rawText: string): BackupValidationResult {
       tasks,
       dailyTargets: Array.isArray(dailyTargets) ? dailyTargets : [],
       settings: { ...DEFAULT_SETTINGS, ...(settings || {}) },
+      vocabWords: Array.isArray(obj.data.vocabWords) ? obj.data.vocabWords : [],
+      vocabReviews: Array.isArray(obj.data.vocabReviews) ? obj.data.vocabReviews : [],
     },
   };
 

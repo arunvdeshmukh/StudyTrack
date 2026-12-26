@@ -23,6 +23,7 @@ import { RecurrenceType, StudyTask, TaskPriority, TaskStatus } from '../types';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
 import { SwipeableRow } from '../components/ui/SwipeableRow';
+import { VocabularyPanel } from '../components/vocab/VocabularyPanel';
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   not_started: 'Not started',
@@ -54,6 +55,7 @@ export const PlannerScreen: React.FC = () => {
     openStartModal,
   } = useStudy();
 
+  const [section, setSection] = useState<'tasks' | 'vocab'>('tasks');
   const [view, setView] = useState<PlannerView>('today');
   const [showPerf, setShowPerf] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -187,19 +189,55 @@ export const PlannerScreen: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-6 animate-fade-in">
-      <header className="flex items-center justify-between pt-2">
+      <header className="flex items-center justify-between pt-2 gap-2">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">Planner</h1>
-          <p className="text-xs text-text-secondary mt-0.5">Plan targets &amp; compare actual focus</p>
+          <h1 className="text-2xl font-bold tracking-tight text-text-primary">
+            {section === 'tasks' ? 'Planner' : 'Vocabulary'}
+          </h1>
+          <p className="text-xs text-text-secondary mt-0.5">
+            {section === 'tasks' ? 'Plan targets & compare actual focus' : 'CAT VARC active recall & SRS'}
+          </p>
         </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          New Task
-        </button>
+
+        <div className="flex items-center gap-2">
+          <div className="flex p-0.5 rounded-xl bg-bg-card border border-border-subtle">
+            <button
+              type="button"
+              onClick={() => setSection('tasks')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${
+                section === 'tasks' ? 'bg-text-primary text-bg-primary' : 'text-text-secondary'
+              }`}
+            >
+              Tasks
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('vocab')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${
+                section === 'vocab' ? 'bg-text-primary text-bg-primary' : 'text-text-secondary'
+              }`}
+            >
+              Vocab
+            </button>
+          </div>
+
+          {section === 'tasks' && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="p-2 rounded-xl bg-text-primary text-bg-primary pressable"
+              aria-label="New Task"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </header>
+
+      {section === 'vocab' ? (
+        <VocabularyPanel />
+      ) : (
+        <>
 
       {/* Weekly Task Performance (progressive disclosure) */}
       {tasks.length > 0 && (
@@ -593,6 +631,8 @@ export const PlannerScreen: React.FC = () => {
           </label>
         </form>
       </Modal>
+        </>
+      )}
     </div>
   );
 };

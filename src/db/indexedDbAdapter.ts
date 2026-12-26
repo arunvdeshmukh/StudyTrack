@@ -7,12 +7,14 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabReviewLog,
+  VocabWord,
 } from '../types';
 import { DEFAULT_SETTINGS, DEFAULT_SUBJECTS, DEFAULT_TOPICS } from '../lib/seed';
 import { HydratedDatabase, StorageAdapter } from './types';
 
 const DB_NAME = 'studytrack_web_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   sessions: 'sessions',
@@ -21,6 +23,8 @@ const STORES = {
   tasks: 'tasks',
   dailyTargets: 'daily_targets',
   kv: 'kv_store',
+  vocabWords: 'vocab_words',
+  vocabReviews: 'vocab_reviews',
 } as const;
 
 function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -67,6 +71,12 @@ export class IndexedDbAdapter implements StorageAdapter {
         if (!db.objectStoreNames.contains(STORES.kv)) {
           db.createObjectStore(STORES.kv, { keyPath: 'key' });
         }
+        if (!db.objectStoreNames.contains(STORES.vocabWords)) {
+          db.createObjectStore(STORES.vocabWords, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORES.vocabReviews)) {
+          db.createObjectStore(STORES.vocabReviews, { keyPath: 'id' });
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -98,11 +108,31 @@ export class IndexedDbAdapter implements StorageAdapter {
   async loadAll(): Promise<HydratedDatabase> {
     const db = this.getDb();
     const tx = db.transaction(
-      [STORES.sessions, STORES.subjects, STORES.topics, STORES.tasks, STORES.dailyTargets, STORES.kv],
+      [
+        STORES.sessions,
+        STORES.subjects,
+        STORES.topics,
+        STORES.tasks,
+        STORES.dailyTargets,
+        STORES.kv,
+        STORES.vocabWords,
+        STORES.vocabReviews,
+      ],
       'readonly'
     );
 
-    const [sessions, subjects, topics, tasks, dailyTargets, activeRow, settingsRow, backupRow] = await Promise.all([
+    const [
+      sessions,
+      subjects,
+      topics,
+      tasks,
+      dailyTargets,
+      activeRow,
+      settingsRow,
+      backupRow,
+      vocabWords,
+      vocabReviews,
+    ] = await Promise.all([
       reqToPromise<StudySession[]>(tx.objectStore(STORES.sessions).getAll()),
       reqToPromise<Subject[]>(tx.objectStore(STORES.subjects).getAll()),
       reqToPromise<Topic[]>(tx.objectStore(STORES.topics).getAll()),
@@ -113,6 +143,8 @@ export class IndexedDbAdapter implements StorageAdapter {
       ),
       reqToPromise<{ key: string; value: AppSettings } | undefined>(tx.objectStore(STORES.kv).get('settings')),
       reqToPromise<{ key: string; value: BackupMetadata } | undefined>(tx.objectStore(STORES.kv).get('backup_meta')),
+      reqToPromise<VocabWord[]>(tx.objectStore(STORES.vocabWords).getAll()),
+      reqToPromise<VocabReviewLog[]>(tx.objectStore(STORES.vocabReviews).getAll()),
     ]);
 
     return {
@@ -128,6 +160,8 @@ export class IndexedDbAdapter implements StorageAdapter {
         lastRestoreAt: backupRow?.value?.lastRestoreAt ?? null,
         storageEngine: 'indexeddb',
       },
+      vocabWords: vocabWords.sort((a, b) => a.word.localeCompare(b.word)),
+      vocabReviews: vocabReviews.sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)),
     };
   }
 
@@ -225,6 +259,35 @@ export class IndexedDbAdapter implements StorageAdapter {
     await txDone(tx);
   }
 
+  async saveVocabWord(word: VocabWord): Promise<void> {
+    const tx = this.getDb().transaction(STORES.vocabWords, 'readwrite');
+    tx.objectStore(STORES.vocabWords).put(word);
+    await txDone(tx);
+  }
+
+  async saveVocabWordsBulk(words: VocabWord[]): Promise<void> {
+    const tx = this.getDb().transaction(STORES.vocabWords, 'readwrite');
+    const store = tx.objectStore(STORES.vocabWords);
+    for (const w of words) store.put(w);
+    await txDone(tx);
+  }
+
+  async deleteVocabWord(id: string): Promise<void> {
+    const tx = this.getDb().transaction([STORES.vocabWords, STORES.vocabReviews], 'readwrite');
+    tx.objectStore(STORES.vocabWords).delete(id);
+    const reviews = await reqToPromise<VocabReviewLog[]>(tx.objectStore(STORES.vocabReviews).getAll());
+    for (const r of reviews) {
+      if (r.wordId === id) tx.objectStore(STORES.vocabReviews).delete(r.id);
+    }
+    await txDone(tx);
+  }
+
+  async saveVocabReview(review: VocabReviewLog): Promise<void> {
+    const tx = this.getDb().transaction(STORES.vocabReviews, 'readwrite');
+    tx.objectStore(STORES.vocabReviews).put(review);
+    await txDone(tx);
+  }
+
   async replaceAllData(payload: {
     sessions: StudySession[];
     subjects: Subject[];
@@ -232,9 +295,20 @@ export class IndexedDbAdapter implements StorageAdapter {
     tasks: StudyTask[];
     dailyTargets: DailyTargetRecord[];
     settings: AppSettings;
+    vocabWords?: VocabWord[];
+    vocabReviews?: VocabReviewLog[];
   }): Promise<void> {
     const tx = this.getDb().transaction(
-      [STORES.sessions, STORES.subjects, STORES.topics, STORES.tasks, STORES.dailyTargets, STORES.kv],
+      [
+        STORES.sessions,
+        STORES.subjects,
+        STORES.topics,
+        STORES.tasks,
+        STORES.dailyTargets,
+        STORES.kv,
+        STORES.vocabWords,
+        STORES.vocabReviews,
+      ],
       'readwrite'
     );
     tx.objectStore(STORES.sessions).clear();
@@ -242,12 +316,16 @@ export class IndexedDbAdapter implements StorageAdapter {
     tx.objectStore(STORES.topics).clear();
     tx.objectStore(STORES.tasks).clear();
     tx.objectStore(STORES.dailyTargets).clear();
+    tx.objectStore(STORES.vocabWords).clear();
+    tx.objectStore(STORES.vocabReviews).clear();
 
     for (const s of payload.sessions) tx.objectStore(STORES.sessions).put(s);
     for (const s of payload.subjects) tx.objectStore(STORES.subjects).put(s);
     for (const t of payload.topics) tx.objectStore(STORES.topics).put(t);
     for (const tk of payload.tasks) tx.objectStore(STORES.tasks).put(tk);
     for (const dt of payload.dailyTargets) tx.objectStore(STORES.dailyTargets).put(dt);
+    for (const vw of payload.vocabWords || []) tx.objectStore(STORES.vocabWords).put(vw);
+    for (const vr of payload.vocabReviews || []) tx.objectStore(STORES.vocabReviews).put(vr);
     tx.objectStore(STORES.kv).put({ key: 'settings', value: payload.settings });
 
     await txDone(tx);
@@ -255,7 +333,16 @@ export class IndexedDbAdapter implements StorageAdapter {
 
   async clearAllUserData(): Promise<void> {
     const tx = this.getDb().transaction(
-      [STORES.sessions, STORES.subjects, STORES.topics, STORES.tasks, STORES.dailyTargets, STORES.kv],
+      [
+        STORES.sessions,
+        STORES.subjects,
+        STORES.topics,
+        STORES.tasks,
+        STORES.dailyTargets,
+        STORES.kv,
+        STORES.vocabWords,
+        STORES.vocabReviews,
+      ],
       'readwrite'
     );
     tx.objectStore(STORES.sessions).clear();
@@ -263,6 +350,8 @@ export class IndexedDbAdapter implements StorageAdapter {
     tx.objectStore(STORES.topics).clear();
     tx.objectStore(STORES.tasks).clear();
     tx.objectStore(STORES.dailyTargets).clear();
+    tx.objectStore(STORES.vocabWords).clear();
+    tx.objectStore(STORES.vocabReviews).clear();
     tx.objectStore(STORES.kv).delete('active_session');
     tx.objectStore(STORES.kv).put({ key: 'settings', value: DEFAULT_SETTINGS });
     for (const s of DEFAULT_SUBJECTS) tx.objectStore(STORES.subjects).put(s);
