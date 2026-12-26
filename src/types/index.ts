@@ -121,6 +121,23 @@ export interface PomodoroPreset {
   breakMinutes: number;
 }
 
+export interface Quote {
+  id: string;
+  text: string;
+  author: string;
+  favorite: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationSettings {
+  studyRemindersEnabled: boolean;
+  quoteRemindersEnabled: boolean;
+  quietHoursEnabled: boolean;
+  quietStartHour: number; // 0..23
+  quietEndHour: number;   // 0..23
+}
+
 export interface AppSettings {
   displayName: string;
   dailyTargetHours: number;
@@ -134,6 +151,8 @@ export interface AppSettings {
   examLabel: string;
   examDate: string; // YYYY-MM-DD optional target exam date
   prepStage?: 1 | 2 | 3 | 4 | 5; // Manual preparation stage (never auto-assumed from time)
+  notificationSchedule?: NotificationSettings;
+  showQuoteOnHome?: boolean;
 }
 
 export interface BackupMetadata {
@@ -189,6 +208,7 @@ export interface StudyTrackBackup {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    quotes?: Quote[];
   };
 }
 

@@ -3,6 +3,7 @@ import {
   AppSettings,
   BackupMetadata,
   DailyTargetRecord,
+  Quote,
   StudySession,
   StudyTask,
   Subject,
@@ -22,6 +23,7 @@ export interface HydratedDatabase {
   backupMeta: BackupMetadata;
   vocabWords: VocabWord[];
   vocabReviews: VocabReviewLog[];
+  quotes: Quote[];
 }
 
 export interface StorageAdapter {
@@ -53,6 +55,10 @@ export interface StorageAdapter {
   deleteVocabWord(id: string): Promise<void>;
   saveVocabReview(review: VocabReviewLog): Promise<void>;
 
+  saveQuote(quote: Quote): Promise<void>;
+  saveQuotesBulk(quotes: Quote[]): Promise<void>;
+  deleteQuote(id: string): Promise<void>;
+
   replaceAllData(payload: {
     sessions: StudySession[];
     subjects: Subject[];
@@ -62,6 +68,7 @@ export interface StorageAdapter {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    quotes?: Quote[];
   }): Promise<void>;
 
   clearAllUserData(): Promise<void>;

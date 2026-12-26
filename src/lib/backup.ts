@@ -4,6 +4,7 @@ import { Share } from '@capacitor/share';
 import {
   AppSettings,
   DailyTargetRecord,
+  Quote,
   StudySession,
   StudyTask,
   StudyTrackBackup,
@@ -26,6 +27,7 @@ export function createBackupPayload(data: {
   settings: AppSettings;
   vocabWords?: VocabWord[];
   vocabReviews?: VocabReviewLog[];
+  quotes?: Quote[];
 }): StudyTrackBackup {
   return {
     app: 'StudyTrack',
@@ -103,6 +105,7 @@ export function validateBackupJson(rawText: string): BackupValidationResult {
       settings: { ...DEFAULT_SETTINGS, ...(settings || {}) },
       vocabWords: Array.isArray(obj.data.vocabWords) ? obj.data.vocabWords : [],
       vocabReviews: Array.isArray(obj.data.vocabReviews) ? obj.data.vocabReviews : [],
+      quotes: Array.isArray(obj.data.quotes) ? obj.data.quotes : [],
     },
   };
 

@@ -34,6 +34,7 @@ import {
 } from '../lib/dateUtils';
 import { DAILY_TARGET_OPTIONS } from '../lib/seed';
 import { Modal } from '../components/ui/Modal';
+import { NotificationsAndQuotesSection } from '../components/settings/NotificationsAndQuotesSection';
 
 export const ProfileScreen: React.FC = () => {
   const {
@@ -635,6 +636,9 @@ export const ProfileScreen: React.FC = () => {
               </div>
             </div>
           </section>
+
+          {/* Notifications & Quotes */}
+          <NotificationsAndQuotesSection />
 
           {/* Local Backup & Restore */}
           <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">

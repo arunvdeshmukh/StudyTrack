@@ -635,3 +635,66 @@ describe('Phase IV: Vocabulary SRS & bulk import', () => {
     expect(parsed.backup?.data.vocabWords).toHaveLength(1);
   });
 });
+
+import {
+  getActiveQuoteHours,
+  getActiveStudyHours,
+  getAllManagedNotificationIds,
+  isHourInQuietWindow,
+  QUOTE_REMINDER_HOURS,
+  STUDY_REMINDER_HOURS,
+} from '../notifications';
+import { buildNonRepeatingQuoteQueue, createQuote, parseQuotesImport } from '../quotes';
+
+describe('Phase V: Notifications schedule & Quotes management', () => {
+  it('never schedules notifications at midnight and respects quiet hours', () => {
+    expect(STUDY_REMINDER_HOURS).toEqual([6, 8, 10, 12, 14, 16, 18, 20, 22]);
+    expect(QUOTE_REMINDER_HOURS).toHaveLength(18);
+    expect(QUOTE_REMINDER_HOURS).not.toContain(0);
+    expect(STUDY_REMINDER_HOURS).not.toContain(0);
+
+    // Unique IDs across all managed reminders (zero duplicate collisions)
+    const ids = getAllManagedNotificationIds();
+    expect(new Set(ids).size).toBe(ids.length);
+
+    expect(isHourInQuietWindow(23, true, 22, 6)).toBe(true);
+    expect(isHourInQuietWindow(10, true, 22, 6)).toBe(false);
+
+    const activeStudy = getActiveStudyHours({
+      studyRemindersEnabled: true,
+      quoteRemindersEnabled: true,
+      quietHoursEnabled: true,
+      quietStartHour: 22,
+      quietEndHour: 7,
+    });
+    expect(activeStudy).not.toContain(6);
+    expect(activeStudy).not.toContain(22);
+
+    const activeQuotes = getActiveQuoteHours({
+      studyRemindersEnabled: false,
+      quoteRemindersEnabled: true,
+      quietHoursEnabled: false,
+      quietStartHour: 23,
+      quietEndHour: 6,
+    });
+    expect(activeQuotes).toHaveLength(18);
+  });
+
+  it('imports quotes from JSON and line text without duplicates and builds non-repeating queue', () => {
+    const existing = [createQuote('Stay consistent.', 'Author A')];
+    const textRes = parseQuotesImport(
+      'Stay consistent. — Author A\nFocus beats intensity — Coach\nKeep going | Unknown',
+      existing
+    );
+    expect(textRes.valid).toBe(true);
+    expect(textRes.quotes).toHaveLength(2);
+    expect(textRes.skipped).toBe(1);
+    expect(textRes.quotes[0].author).toBe('Coach');
+
+    const queue = buildNonRepeatingQuoteQueue([...existing, ...textRes.quotes], 6);
+    expect(queue).toHaveLength(6);
+    for (let i = 1; i < queue.length; i++) {
+      expect(queue[i].id).not.toBe(queue[i - 1].id);
+    }
+  });
+});
