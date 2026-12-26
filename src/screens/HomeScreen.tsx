@@ -41,6 +41,7 @@ export const HomeScreen: React.FC = () => {
     sessions,
     subjects,
     tasks,
+    quotes,
     settings,
     activeSession,
     openStartModal,
@@ -356,6 +357,14 @@ export const HomeScreen: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Optional subtle user quote */}
+      {settings.showQuoteOnHome && quotes.length > 0 && (
+        <p className="text-[11px] text-text-muted italic text-center px-3 leading-relaxed">
+          &ldquo;{quotes[0].text}&rdquo;
+          {quotes[0].author ? <span className="not-italic"> — {quotes[0].author}</span> : null}
+        </p>
+      )}
 
       {/* Daily Target Modal */}
       <Modal

@@ -4,6 +4,7 @@ import {
   AppSettings,
   BackupMetadata,
   DailyTargetRecord,
+  Quote,
   StudySession,
   StudyTask,
   Subject,
@@ -115,6 +116,15 @@ CREATE TABLE IF NOT EXISTS vocab_reviews (
   new_interval_days INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS quotes (
+  id TEXT PRIMARY KEY NOT NULL,
+  text TEXT NOT NULL,
+  author TEXT NOT NULL,
+  favorite INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(start_time);
 CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(scheduled_date);
 `;
@@ -185,7 +195,7 @@ export class SqliteAdapter implements StorageAdapter {
 
   async loadAll(): Promise<HydratedDatabase> {
     const db = this.getDb();
-    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes, vwRes, vrRes] = await Promise.all([
+    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes, vwRes, vrRes, qRes] = await Promise.all([
       db.query('SELECT * FROM sessions ORDER BY start_time DESC'),
       db.query('SELECT * FROM subjects ORDER BY sort_order ASC'),
       db.query('SELECT * FROM topics'),
@@ -194,6 +204,7 @@ export class SqliteAdapter implements StorageAdapter {
       db.query('SELECT key, value_json FROM kv_store'),
       db.query('SELECT * FROM vocab_words ORDER BY word ASC'),
       db.query('SELECT * FROM vocab_reviews ORDER BY reviewed_at DESC'),
+      db.query('SELECT * FROM quotes ORDER BY created_at DESC'),
     ]);
 
     const sessions: StudySession[] = (sesRes.values || []).map((r) => ({
@@ -306,6 +317,15 @@ export class SqliteAdapter implements StorageAdapter {
       newIntervalDays: Number(r.new_interval_days ?? 1),
     }));
 
+    const quotes: Quote[] = (qRes.values || []).map((r) => ({
+      id: r.id,
+      text: r.text,
+      author: r.author || '',
+      favorite: Boolean(r.favorite),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
     return {
       sessions,
       activeSession,
@@ -321,6 +341,7 @@ export class SqliteAdapter implements StorageAdapter {
       },
       vocabWords,
       vocabReviews,
+      quotes,
     };
   }
 
@@ -515,6 +536,21 @@ export class SqliteAdapter implements StorageAdapter {
     );
   }
 
+  async saveQuote(quote: Quote): Promise<void> {
+    await this.getDb().run(
+      'INSERT OR REPLACE INTO quotes (id, text, author, favorite, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [quote.id, quote.text, quote.author || '', quote.favorite ? 1 : 0, quote.createdAt, quote.updatedAt]
+    );
+  }
+
+  async saveQuotesBulk(quotes: Quote[]): Promise<void> {
+    for (const q of quotes) await this.saveQuote(q);
+  }
+
+  async deleteQuote(id: string): Promise<void> {
+    await this.getDb().run('DELETE FROM quotes WHERE id = ?', [id]);
+  }
+
   async replaceAllData(payload: {
     sessions: StudySession[];
     subjects: Subject[];
@@ -524,10 +560,11 @@ export class SqliteAdapter implements StorageAdapter {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    quotes?: Quote[];
   }): Promise<void> {
     const db = this.getDb();
     await db.execute(
-      'DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews;'
+      'DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM quotes;'
     );
     for (const s of payload.sessions) await this.saveSession(s);
     for (const s of payload.subjects) await this.saveSubject(s);
@@ -536,13 +573,14 @@ export class SqliteAdapter implements StorageAdapter {
     for (const dt of payload.dailyTargets) await this.saveDailyTarget(dt);
     for (const vw of payload.vocabWords || []) await this.saveVocabWord(vw);
     for (const vr of payload.vocabReviews || []) await this.saveVocabReview(vr);
+    for (const q of payload.quotes || []) await this.saveQuote(q);
     await this.saveSettings(payload.settings);
   }
 
   async clearAllUserData(): Promise<void> {
     const db = this.getDb();
     await db.execute(
-      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM kv_store WHERE key = 'active_session';"
+      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM quotes; DELETE FROM kv_store WHERE key = 'active_session';"
     );
     await this.saveSettings(DEFAULT_SETTINGS);
     for (const s of DEFAULT_SUBJECTS) await this.saveSubject(s);

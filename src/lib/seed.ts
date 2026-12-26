@@ -13,6 +13,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   examLabel: 'CAT 2027',
   examDate: '2027-11-28',
   prepStage: 1,
+  notificationSchedule: {
+    studyRemindersEnabled: false,
+    quoteRemindersEnabled: false,
+    quietHoursEnabled: false,
+    quietStartHour: 23,
+    quietEndHour: 6,
+  },
+  showQuoteOnHome: false,
 };
 
 export const POMODORO_PRESETS: PomodoroPreset[] = [
