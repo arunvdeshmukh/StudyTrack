@@ -1,8 +1,9 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BottomNav, NAV_ORDER } from './components/BottomNav';
 import { ActiveTimerMiniBar, ActiveTimerScreen } from './components/timer/ActiveTimerScreen';
 import { SessionSummaryModal } from './components/timer/SessionSummaryModal';
 import { StartStudyModal } from './components/timer/StartStudyModal';
+import { StudyTrackLogo } from './components/ui/StudyTrackLogo';
 import { StudyProvider, useStudy } from './context/StudyContext';
 import { triggerHaptic } from './lib/sound';
 import { ActivityScreen } from './screens/ActivityScreen';
@@ -19,7 +20,7 @@ function isInsideInteractiveScroller(target: EventTarget | null): boolean {
       node.tagName === 'INPUT' ||
       node.tagName === 'TEXTAREA' ||
       node.tagName === 'SELECT' ||
-      node.tagName === 'BUTTON' && node.closest('[data-no-tab-swipe="true"]')
+      (node.tagName === 'BUTTON' && node.closest('[data-no-tab-swipe="true"]'))
     ) {
       return true;
     }
@@ -50,13 +51,21 @@ const StudyShell: React.FC = () => {
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
   const gestureBlocked = useRef(false);
+  const prevTabIdx = useRef(NAV_ORDER.indexOf(activeTab));
+  const [tabAnimClass, setTabAnimClass] = useState('animate-fade-in');
+
+  useEffect(() => {
+    const nextIdx = NAV_ORDER.indexOf(activeTab);
+    if (nextIdx > prevTabIdx.current) setTabAnimClass('animate-tab-next');
+    else if (nextIdx < prevTabIdx.current) setTabAnimClass('animate-tab-prev');
+    prevTabIdx.current = nextIdx;
+  }, [activeTab]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (showActiveTimer || showStartModal || lastFinishedSession) {
       gestureBlocked.current = true;
       return;
     }
-    // Never hijack gestures inside modal portals, horizontal scrollers, or swipeable rows
     if (
       document.querySelector('[data-modal-dialog="true"]') ||
       isInsideInteractiveScroller(e.target)
@@ -84,7 +93,6 @@ const StudyShell: React.FC = () => {
     touchStartX.current = null;
     touchStartY.current = null;
 
-    // Strict horizontal dominance so vertical scrolling never triggers tab switches
     if (Math.abs(dx) < 76 || Math.abs(dx) < Math.abs(dy) * 2.2) return;
 
     const currentIdx = NAV_ORDER.indexOf(activeTab);
@@ -100,8 +108,8 @@ const StudyShell: React.FC = () => {
   if (!ready) {
     return (
       <div className="min-h-screen bg-bg-primary flex flex-col items-center justify-center px-6">
-        <div className="w-8 h-8 rounded-full border-2 border-border-strong border-t-text-primary animate-spin mb-4" />
-        <p className="text-xs tracking-widest uppercase text-text-muted">Loading StudyTrack</p>
+        <StudyTrackLogo size={64} className="mb-4" />
+        <p className="text-xs tracking-[0.22em] uppercase text-text-muted">StudyTrack</p>
       </div>
     );
   }
@@ -113,7 +121,8 @@ const StudyShell: React.FC = () => {
       onTouchEnd={handleTouchEnd}
     >
       <main
-        className={`max-w-lg mx-auto px-4 pt-2 ${
+        key={activeTab}
+        className={`max-w-lg mx-auto px-4 pt-2 ${tabAnimClass} ${
           activeSession && !showActiveTimer ? 'pb-40' : 'pb-28'
         }`}
       >
@@ -132,13 +141,13 @@ const StudyShell: React.FC = () => {
       <ActiveTimerScreen />
       <SessionSummaryModal />
 
-      {/* Subtle Glass Toast */}
+      {/* Subtle Toast */}
       {toast && (
         <div className="fixed top-4 inset-x-0 z-[60] flex justify-center px-4 pointer-events-none safe-top">
           <div
             className={`px-4 py-2.5 rounded-full text-xs font-medium shadow-xl border animate-fade-in ${
               toast.tone === 'error'
-                ? 'glass-panel border-text-primary/60 text-text-primary'
+                ? 'glass-panel border-rose-400/40 text-rose-200'
                 : 'bg-text-primary border-text-primary text-bg-primary'
             }`}
           >
