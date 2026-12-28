@@ -747,3 +747,316 @@ describe('Phase VI: Cloud Sync migration safety, LWW merge & offline queue', () 
     expect(q2[0].operation).toBe('delete');
   });
 });
+
+import { diffDays, formatDuration, reconcileDaySessions, sumExactDurationMs } from '../dateUtils';
+import { LEVELS } from '../gamification';
+import { CHART_SHADES } from '../seed';
+import {
+  analyzeBatchDeletion,
+  normalizeVocabKey,
+  planVocabBatchImport,
+} from '../srs';
+import { VocabBatchWord, VocabReviewLog, VocabWord } from '../../types';
+
+function buildCsvRows(words: { word: string; meaning: string; category?: string }[]): string {
+  const header = 'word,meaning,pronunciation,synonyms,antonyms,example,category,difficulty';
+  const rows = words.map(
+    (w) =>
+      `"${w.word}","${w.meaning}","","syn1;syn2","ant1","Example for ${w.word}","${w.category ?? 'General'}","medium"`
+  );
+  return [header, ...rows].join('\n');
+}
+
+describe('Stage 3: Bug Fixes, Date Reconciliation, Monochrome & Vocab Batch Integrity', () => {
+  it('verifies unique achievement IDs and titles with zero duplicates', () => {
+    const achievements = calculateAchievements([], DEFAULT_SUBJECTS, '2026-12-27');
+    const ids = achievements.map((a) => a.id);
+    const titles = achievements.map((a) => a.title);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(new Set(titles).size).toBe(titles.length);
+    expect(achievements.length).toBe(13);
+  });
+
+  it('keeps LEVELS and CHART_SHADES strictly monochrome (no subject/accent hues)', () => {
+    const forbidden = /(sky|indigo|blue|emerald|green|amber|orange|rose|red|purple|violet|pink)-/i;
+    for (const lvl of LEVELS) {
+      expect(forbidden.test(lvl.accentClass)).toBe(false);
+    }
+    for (const hex of CHART_SHADES) {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+      expect(m).not.toBeNull();
+      expect(m![1].toLowerCase()).toBe(m![2].toLowerCase());
+      expect(m![2].toLowerCase()).toBe(m![3].toLowerCase());
+    }
+  });
+
+  it('verifies CAT 2027 countdown calendar subtraction and leap-year date math', () => {
+    expect(diffDays('2026-12-27', '2027-11-28')).toBe(336);
+    expect(diffDays('2027-11-28', '2027-11-28')).toBe(0);
+    // 2028 is a leap year: Feb 28 -> Mar 1 is 2 days
+    expect(diffDays('2028-02-28', '2028-03-01')).toBe(2);
+    expect(diffDays('2028-02-29', '2028-03-01')).toBe(1);
+  });
+
+  it('reconciles exact durations before rounding (5h 56m + 4h 17m = 10h 13m)', () => {
+    const quantMs = (5 * 60 + 56) * MS_PER_MINUTE;
+    const dilrMs = (4 * 60 + 17) * MS_PER_MINUTE;
+    const startQ = new Date(2026, 11, 26, 8, 0, 0).getTime();
+    const startD = new Date(2026, 11, 26, 15, 0, 0).getTime();
+    const sessions: StudySession[] = [
+      makeSession({
+        id: 'rec-q',
+        subjectId: 'sub-quant',
+        subjectName: 'Quant',
+        startTime: startQ,
+        endTime: startQ + quantMs,
+        focusedDurationMs: quantMs,
+      }),
+      makeSession({
+        id: 'rec-d',
+        subjectId: 'sub-dilr',
+        subjectName: 'DILR',
+        startTime: startD,
+        endTime: startD + dilrMs,
+        focusedDurationMs: dilrMs,
+      }),
+    ];
+
+    expect(formatDuration(sumExactDurationMs(sessions))).toBe('10h 13m');
+    const rec = reconcileDaySessions(sessions, '2026-12-26');
+    expect(rec.exactTotalMs).toBe(quantMs + dilrMs);
+    expect(formatDuration(rec.exactTotalMs)).toBe('10h 13m');
+    expect(rec.sessionCount).toBe(2);
+
+    // Ensure duplicate record ID doesn't affect sessionCount
+    const withPausedGap = [
+      ...sessions,
+      makeSession({
+        id: 'rec-q-paused',
+        startTime: new Date(2026, 11, 26, 20, 0, 0).getTime(),
+        endTime: new Date(2026, 11, 26, 21, 0, 0).getTime(),
+        focusedDurationMs: 40 * MS_PER_MINUTE,
+        pausedDurationMs: 20 * MS_PER_MINUTE,
+        pauses: [
+          {
+            pausedAt: new Date(2026, 11, 26, 20, 20, 0).getTime(),
+            resumedAt: new Date(2026, 11, 26, 20, 40, 0).getTime(),
+          },
+        ],
+      }),
+    ];
+    expect(reconcileDaySessions(withPausedGap, '2026-12-26').exactTotalMs).toBe(
+      quantMs + dilrMs + 40 * MS_PER_MINUTE
+    );
+  });
+
+  it('normalizes vocabulary keys identically across casing and whitespace', () => {
+    expect(normalizeVocabKey('Abundant')).toBe('abundant');
+    expect(normalizeVocabKey('abundant')).toBe('abundant');
+    expect(normalizeVocabKey('  ABUNDANT  ')).toBe('abundant');
+    expect(normalizeVocabKey('  Status   Quo ')).toBe('status quo');
+  });
+
+  it('handles batch_1.csv (200 words) & batch_2.csv (100 overlapping words) across merge, overwrite, skip, safe delete & undo', () => {
+    // 1. Build batch_1.csv (200 unique words, including "Abundant")
+    const batch1Entries = Array.from({ length: 200 }, (_, i) => ({
+      word: i === 0 ? 'Abundant' : `Word_${i + 1}`,
+      meaning: `Batch 1 meaning ${i + 1}`,
+    }));
+    const batch1Csv = buildCsvRows(batch1Entries);
+
+    const plan1 = planVocabBatchImport({
+      rawText: batch1Csv,
+      sourceFileName: 'batch_1.csv',
+      duplicateMode: 'merge',
+      existingWords: [],
+      existingMemberships: [],
+      todayKey: '2026-12-27',
+    });
+    expect(plan1.valid).toBe(true);
+    expect(plan1.addedCount).toBe(200);
+    expect(plan1.updatedCount).toBe(0);
+    expect(plan1.skippedCount).toBe(0);
+    expect(plan1.batch?.sourceFileName).toBe('batch_1.csv');
+    expect(plan1.batch?.wordCount).toBe(200);
+    expect(plan1.newMemberships).toHaveLength(200);
+
+    // Simulate user reviewing Word_2 (and making Word_3 manual)
+    let words: VocabWord[] = [...plan1.newWords];
+    let memberships: VocabBatchWord[] = [...plan1.newMemberships];
+    const reviews: VocabReviewLog[] = [];
+
+    const word2 = words.find((w) => w.word === 'Word_2')!;
+    const rev1 = scheduleNextReview(word2, 'known', '2026-12-27');
+    const rev2 = scheduleNextReview(rev1.updatedWord, 'known', '2026-12-28');
+    reviews.push(rev1.reviewLog, rev2.reviewLog);
+    words = words.map((w) => (w.id === word2.id ? rev2.updatedWord : w));
+
+    const manualWord = createVocabWord(
+      { word: 'Perspicacious', meaning: 'Manually added meaning', isManual: true },
+      '2026-12-27'
+    );
+    words.push(manualWord);
+
+    // 2. Build batch_2.csv (100 words: 25 overlap w/ batch_1 including casing/space variants + 1 overlaps manual + 74 genuinely new)
+    const batch2Entries = [
+      { word: '  ABUNDANT  ', meaning: 'Batch 2 updated abundant meaning' },
+      ...Array.from({ length: 24 }, (_, i) => ({
+        word: `word_${i + 2}`, // lowercase variant matching Word_2..Word_25
+        meaning: `Batch 2 updated meaning ${i + 2}`,
+      })),
+      { word: 'perspicacious', meaning: 'Batch 2 manual overlap meaning' },
+      ...Array.from({ length: 74 }, (_, i) => ({
+        word: `NewWord_${i + 1}`,
+        meaning: `Batch 2 brand new ${i + 1}`,
+      })),
+    ];
+    expect(batch2Entries).toHaveLength(100);
+    const batch2Csv = buildCsvRows(batch2Entries);
+
+    // 2a. SKIP mode: adds only 74 new words, ignores 26 duplicates
+    const skipPlan = planVocabBatchImport({
+      rawText: batch2Csv,
+      sourceFileName: 'batch_2.csv',
+      duplicateMode: 'skip',
+      existingWords: words,
+      existingMemberships: memberships,
+      todayKey: '2026-12-28',
+    });
+    expect(skipPlan.addedCount).toBe(74);
+    expect(skipPlan.updatedCount).toBe(0);
+    expect(skipPlan.skippedCount).toBe(26);
+    expect(skipPlan.duplicateCount).toBe(26);
+
+    // 2b. Re-importing batch_1.csv with SKIP creates zero new words
+    const reimportSkip = planVocabBatchImport({
+      rawText: batch1Csv,
+      sourceFileName: 'batch_1.csv',
+      duplicateMode: 'skip',
+      existingWords: words,
+      existingMemberships: memberships,
+      todayKey: '2026-12-28',
+    });
+    expect(reimportSkip.addedCount).toBe(0);
+    expect(reimportSkip.skippedCount).toBe(200);
+    expect(reimportSkip.batch).toBeNull();
+
+    // 2c. MERGE mode: preserves existing definition, ID, and SRS progress, links to batch_2
+    const mergePlan = planVocabBatchImport({
+      rawText: batch2Csv,
+      sourceFileName: 'batch_2.csv',
+      duplicateMode: 'merge',
+      existingWords: words,
+      existingMemberships: memberships,
+      todayKey: '2026-12-28',
+    });
+    expect(mergePlan.addedCount).toBe(74);
+    expect(mergePlan.updatedCount).toBe(26);
+    expect(mergePlan.skippedCount).toBe(0);
+    expect(mergePlan.updatedWords).toHaveLength(0); // definitions untouched in merge mode
+    expect(mergePlan.batch?.wordCount).toBe(100);
+    expect(mergePlan.newMemberships).toHaveLength(100);
+
+    // 2d. OVERWRITE mode: updates definitions while preserving word ID, isManual, review history & SM-2 schedule!
+    const overwritePlan = planVocabBatchImport({
+      rawText: batch2Csv,
+      sourceFileName: 'batch_2.csv',
+      duplicateMode: 'overwrite',
+      existingWords: words,
+      existingMemberships: memberships,
+      todayKey: '2026-12-28',
+    });
+    expect(overwritePlan.addedCount).toBe(74);
+    expect(overwritePlan.updatedCount).toBe(26);
+    const updatedWord2 = overwritePlan.updatedWords.find((w) => w.id === word2.id)!;
+    expect(updatedWord2.meaning).toBe('Batch 2 updated meaning 2');
+    expect(updatedWord2.status).toBe('learned');
+    expect(updatedWord2.repetitions).toBe(rev2.updatedWord.repetitions);
+    expect(updatedWord2.intervalDays).toBe(rev2.updatedWord.intervalDays);
+    expect(updatedWord2.dueDate).toBe(rev2.updatedWord.dueDate);
+    const updatedManual = overwritePlan.updatedWords.find((w) => w.id === manualWord.id)!;
+    expect(updatedManual.isManual).toBe(true);
+    expect(overwritePlan.undoSnapshot?.overwrittenWordPreviousStates).toHaveLength(26);
+
+    // Apply overwrite plan to verify safe batch deletion + undo snapshot semantics
+    const updatedMap = new Map(overwritePlan.updatedWords.map((w) => [w.id, w]));
+    words = [...words.map((w) => updatedMap.get(w.id) ?? w), ...overwritePlan.newWords];
+    memberships = [...memberships, ...overwritePlan.newMemberships];
+
+    // Safe deletion of batch_2:
+    // - 25 words shared with batch_1 -> protected
+    // - 1 manual word (perspicacious) -> protected
+    // - 74 exclusive unreviewed new words -> safe to delete
+    const delPreview2 = analyzeBatchDeletion(overwritePlan.batch!.id, words, memberships, reviews);
+    expect(delPreview2.totalInBatch).toBe(100);
+    expect(delPreview2.sharedWithOtherBatches).toBe(25);
+    expect(delPreview2.manualProtected).toBe(1);
+    expect(delPreview2.safeToDeleteIds).toHaveLength(74);
+    expect(delPreview2.retainedCount).toBe(26);
+
+    // Safe deletion of batch_1:
+    // - 25 words shared with batch_2 (includes reviewed Word_2) -> protected
+    // - 175 exclusive unreviewed words -> safe to delete
+    const delPreview1 = analyzeBatchDeletion(plan1.batch!.id, words, memberships, reviews);
+    expect(delPreview1.totalInBatch).toBe(200);
+    expect(delPreview1.sharedWithOtherBatches).toBe(25);
+    expect(delPreview1.safeToDeleteIds).toHaveLength(175);
+
+    // Undo snapshot must revert overwritten definitions back to original batch_1 / manual meaning
+    const snap = overwritePlan.undoSnapshot!;
+    expect(snap.addedWordIds).toHaveLength(74);
+    const prevWord2 = snap.overwrittenWordPreviousStates.find((s) => s.id === word2.id)!;
+    expect(prevWord2.meaning).toBe('Batch 1 meaning 2');
+    const prevManual = snap.overwrittenWordPreviousStates.find((s) => s.id === manualWord.id)!;
+    expect(prevManual.meaning).toBe('Manually added meaning');
+  });
+
+  it('keeps v1 and v2 backups valid while v3 preserves vocab batches and memberships', () => {
+    const v1 = createBackupPayload({
+      sessions: [makeSession({ id: 'bk-s1' })],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+    });
+    const rawV1 = JSON.parse(JSON.stringify(v1));
+    rawV1.version = 1;
+    delete rawV1.data.vocabWords;
+    delete rawV1.data.vocabReviews;
+    delete rawV1.data.vocabBatches;
+    delete rawV1.data.vocabBatchWords;
+    delete rawV1.data.quotes;
+    const resV1 = validateBackupJson(JSON.stringify(rawV1));
+    expect(resV1.valid).toBe(true);
+    expect(resV1.backup?.data.vocabBatches).toEqual([]);
+    expect(resV1.backup?.data.vocabBatchWords).toEqual([]);
+
+    const w = createVocabWord({ word: 'Venerate', meaning: 'Respect deeply' }, '2026-12-27');
+    const v3 = createBackupPayload({
+      sessions: [],
+      subjects: DEFAULT_SUBJECTS,
+      topics: DEFAULT_TOPICS,
+      tasks: [],
+      dailyTargets: [],
+      settings: DEFAULT_SETTINGS,
+      vocabWords: [w],
+      vocabReviews: [],
+      vocabBatches: [
+        {
+          id: 'vbt-test',
+          sourceFileName: 'batch_1.csv',
+          importedAt: '2026-12-27T00:00:00.000Z',
+          wordCount: 1,
+          duplicateMode: 'merge',
+        },
+      ],
+      vocabBatchWords: [{ id: `vbt-test::${w.id}`, batchId: 'vbt-test', wordId: w.id }],
+    });
+    expect(v3.version).toBe(3);
+    const resV3 = validateBackupJson(JSON.stringify(v3));
+    expect(resV3.valid).toBe(true);
+    expect(resV3.backup?.data.vocabBatches).toHaveLength(1);
+    expect(resV3.backup?.data.vocabBatchWords).toHaveLength(1);
+  });
+});

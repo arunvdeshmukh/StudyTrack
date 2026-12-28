@@ -10,13 +10,15 @@ import {
   StudyTrackBackup,
   Subject,
   Topic,
+  VocabBatchWord,
+  VocabImportBatch,
   VocabReviewLog,
   VocabWord,
 } from '../types';
 import { formatDuration, formatTimeOfDay, toDateKey } from './dateUtils';
 import { DEFAULT_SETTINGS } from './seed';
 
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 
 export function createBackupPayload(data: {
   sessions: StudySession[];
@@ -27,6 +29,8 @@ export function createBackupPayload(data: {
   settings: AppSettings;
   vocabWords?: VocabWord[];
   vocabReviews?: VocabReviewLog[];
+  vocabBatches?: VocabImportBatch[];
+  vocabBatchWords?: VocabBatchWord[];
   quotes?: Quote[];
 }): StudyTrackBackup {
   return {
@@ -105,6 +109,8 @@ export function validateBackupJson(rawText: string): BackupValidationResult {
       settings: { ...DEFAULT_SETTINGS, ...(settings || {}) },
       vocabWords: Array.isArray(obj.data.vocabWords) ? obj.data.vocabWords : [],
       vocabReviews: Array.isArray(obj.data.vocabReviews) ? obj.data.vocabReviews : [],
+      vocabBatches: Array.isArray(obj.data.vocabBatches) ? obj.data.vocabBatches : [],
+      vocabBatchWords: Array.isArray(obj.data.vocabBatchWords) ? obj.data.vocabBatchWords : [],
       quotes: Array.isArray(obj.data.quotes) ? obj.data.quotes : [],
     },
   };
