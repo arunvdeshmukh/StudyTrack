@@ -100,13 +100,13 @@ export const DEFAULT_TOPICS: Topic[] = [
   ]),
 ];
 
-// Monochromatic palette for charts (brightest to darker grey)
+// Strict monochrome palette for charts (high contrast on #161618 cards; no subject-specific colors)
 export const CHART_SHADES = [
-  '#ffffff',
-  '#d4d4d4',
-  '#a3a3a3',
-  '#737373',
-  '#525252',
-  '#3f3f46',
-  '#27272a',
+  '#FFFFFF',
+  '#C8C8C8',
+  '#8E8E8E',
+  '#6E6E6E',
+  '#4E4E4E',
+  '#3A3A3A',
+  '#E5E5E5',
 ];

@@ -34,6 +34,7 @@ import { CatCountdownCard } from '../components/CatCountdownCard';
 import { ManualSessionModal } from '../components/timer/ManualSessionModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Modal } from '../components/ui/Modal';
+import { StudyTrackLogo } from '../components/ui/StudyTrackLogo';
 
 export const HomeScreen: React.FC = () => {
   const {
@@ -121,13 +122,16 @@ export const HomeScreen: React.FC = () => {
     <div className="space-y-4 pb-6 animate-fade-in">
       {/* Header */}
       <header className="flex items-center justify-between pt-2">
-        <div>
-          <p className="text-[11px] uppercase tracking-widest text-text-muted">
-            {formatFullDate(todayKey)}
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary mt-0.5">
-            StudyTrack
-          </h1>
+        <div className="flex items-center gap-2.5">
+          <StudyTrackLogo size={32} className="border border-white/10" />
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-text-primary leading-tight">
+              StudyTrack
+            </h1>
+            <p className="text-[10px] uppercase tracking-widest text-text-muted">
+              {formatFullDate(todayKey)}
+            </p>
+          </div>
         </div>
         <button
           type="button"

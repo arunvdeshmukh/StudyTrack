@@ -28,7 +28,15 @@ import {
   transitionPomodoroPhase,
 } from '../lib/timerEngine';
 import { createQuote } from '../lib/quotes';
-import { createVocabWord, scheduleNextReview } from '../lib/srs';
+import {
+  analyzeBatchDeletion,
+  BatchDeletionPreview,
+  createVocabWord,
+  normalizeVocabKey,
+  planVocabBatchImport,
+  scheduleNextReview,
+  VocabBatchImportPlan,
+} from '../lib/srs';
 import {
   ActiveSession,
   AppSettings,
@@ -46,7 +54,11 @@ import {
   TaskPriority,
   TaskStatus,
   Topic,
+  VocabBatchWord,
   VocabDifficulty,
+  VocabDuplicateMode,
+  VocabImportBatch,
+  VocabImportUndoSnapshot,
   VocabReviewLog,
   VocabReviewOutcome,
   VocabWord,
@@ -86,6 +98,9 @@ interface StudyContextValue {
   backupMeta: BackupMetadata;
   vocabWords: VocabWord[];
   vocabReviews: VocabReviewLog[];
+  vocabBatches: VocabImportBatch[];
+  vocabBatchWords: VocabBatchWord[];
+  lastVocabUndo: VocabImportUndoSnapshot | null;
   quotes: Quote[];
 
   // Timer UI flow
@@ -151,6 +166,14 @@ interface StudyContextValue {
   updateVocabWord: (word: VocabWord) => Promise<void>;
   deleteVocabWord: (id: string) => Promise<void>;
   importVocabWords: (words: VocabWord[]) => Promise<void>;
+  executeVocabBatchImport: (params: {
+    rawText: string;
+    sourceFileName: string;
+    duplicateMode: VocabDuplicateMode;
+  }) => Promise<VocabBatchImportPlan>;
+  previewDeleteVocabBatch: (batchId: string) => BatchDeletionPreview;
+  deleteVocabBatchSafely: (batchId: string) => Promise<BatchDeletionPreview>;
+  undoLastVocabImport: () => Promise<{ ok: boolean; message: string }>;
   reviewVocabWord: (wordId: string, outcome: VocabReviewOutcome) => Promise<VocabWord | null>;
 
   // Actions: Quotes
@@ -191,6 +214,9 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [vocabWords, setVocabWords] = useState<VocabWord[]>([]);
   const [vocabReviews, setVocabReviews] = useState<VocabReviewLog[]>([]);
+  const [vocabBatches, setVocabBatches] = useState<VocabImportBatch[]>([]);
+  const [vocabBatchWords, setVocabBatchWords] = useState<VocabBatchWord[]>([]);
+  const [lastVocabUndo, setLastVocabUndo] = useState<VocabImportUndoSnapshot | null>(null);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [backupMeta, setBackupMeta] = useState<BackupMetadata>({
     lastExportAt: null,
@@ -267,6 +293,9 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSettings(data.settings);
       setVocabWords(data.vocabWords || []);
       setVocabReviews(data.vocabReviews || []);
+      setVocabBatches(data.vocabBatches || []);
+      setVocabBatchWords(data.vocabBatchWords || []);
+      setLastVocabUndo(data.lastVocabUndo ?? null);
       setQuotes(data.quotes || []);
       setBackupMeta(data.backupMeta);
       setReady(true);
@@ -791,10 +820,10 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const w = input.word.trim();
       const m = input.meaning.trim();
       if (!w || !m) return { ok: false, error: 'Word and meaning are required.' };
-      if (vocabWords.some((x) => x.word.toLowerCase() === w.toLowerCase())) {
+      if (vocabWords.some((x) => normalizeVocabKey(x.word) === normalizeVocabKey(w))) {
         return { ok: false, error: 'This word already exists in your vocabulary.' };
       }
-      const created = createVocabWord({ ...input, word: w, meaning: m }, todayKey);
+      const created = createVocabWord({ ...input, word: w, meaning: m, isManual: true }, todayKey);
       await adapter.saveVocabWord(created);
       setVocabWords((prev) => [...prev, created].sort((a, b) => a.word.localeCompare(b.word)));
       triggerHaptic('light');
@@ -837,6 +866,172 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [showToast]
   );
+
+  const executeVocabBatchImport = useCallback(
+    async (params: {
+      rawText: string;
+      sourceFileName: string;
+      duplicateMode: VocabDuplicateMode;
+    }): Promise<VocabBatchImportPlan> => {
+      const adapter = storageRef.current;
+      const plan = planVocabBatchImport({
+        ...params,
+        existingWords: vocabWords,
+        existingMemberships: vocabBatchWords,
+        todayKey,
+      });
+      if (!plan.valid || !adapter) return plan;
+
+      const toPersistWords = [...plan.newWords, ...plan.updatedWords];
+      if (toPersistWords.length > 0) {
+        await adapter.saveVocabWordsBulk(toPersistWords);
+      }
+      if (plan.batch) {
+        await adapter.saveVocabBatch(plan.batch);
+      }
+      if (plan.newMemberships.length > 0) {
+        await adapter.saveVocabBatchWordsBulk(plan.newMemberships);
+      }
+      if (plan.undoSnapshot) {
+        await adapter.saveLastVocabUndo(plan.undoSnapshot);
+        setLastVocabUndo(plan.undoSnapshot);
+      }
+
+      if (toPersistWords.length > 0) {
+        const updatedMap = new Map(plan.updatedWords.map((w) => [w.id, w]));
+        setVocabWords((prev) =>
+          [...prev.map((w) => updatedMap.get(w.id) ?? w), ...plan.newWords].sort((a, b) =>
+            a.word.localeCompare(b.word)
+          )
+        );
+      }
+      if (plan.batch) {
+        setVocabBatches((prev) => [plan.batch!, ...prev]);
+      }
+      if (plan.newMemberships.length > 0) {
+        setVocabBatchWords((prev) => [...prev, ...plan.newMemberships]);
+      }
+
+      triggerHaptic('success');
+      showToast(
+        `Added ${plan.addedCount} · Updated ${plan.updatedCount} · Skipped ${plan.skippedCount}`
+      );
+      return plan;
+    },
+    [vocabWords, vocabBatchWords, todayKey, showToast]
+  );
+
+  const previewDeleteVocabBatch = useCallback(
+    (batchId: string): BatchDeletionPreview =>
+      analyzeBatchDeletion(batchId, vocabWords, vocabBatchWords, vocabReviews),
+    [vocabWords, vocabBatchWords, vocabReviews]
+  );
+
+  const deleteVocabBatchSafely = useCallback(
+    async (batchId: string): Promise<BatchDeletionPreview> => {
+      const adapter = storageRef.current;
+      const preview = analyzeBatchDeletion(batchId, vocabWords, vocabBatchWords, vocabReviews);
+      if (!adapter) return preview;
+
+      await adapter.deleteVocabBatchRecord(batchId);
+      for (const wordId of preview.safeToDeleteIds) {
+        await adapter.deleteVocabWord(wordId);
+      }
+
+      const deletedSet = new Set(preview.safeToDeleteIds);
+      setVocabBatches((prev) => prev.filter((b) => b.id !== batchId));
+      setVocabBatchWords((prev) => prev.filter((m) => m.batchId !== batchId));
+      if (deletedSet.size > 0) {
+        setVocabWords((prev) => prev.filter((w) => !deletedSet.has(w.id)));
+      }
+      if (lastVocabUndo?.batchId === batchId) {
+        await adapter.saveLastVocabUndo(null);
+        setLastVocabUndo(null);
+      }
+      triggerHaptic('warning');
+      showToast(
+        `Batch removed · ${preview.safeToDeleteIds.length} deleted · ${preview.retainedCount} protected`
+      );
+      return preview;
+    },
+    [vocabWords, vocabBatchWords, vocabReviews, lastVocabUndo, showToast]
+  );
+
+  const undoLastVocabImport = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const adapter = storageRef.current;
+    if (!adapter || !lastVocabUndo) {
+      return { ok: false, message: 'No recent import is available to undo.' };
+    }
+    const snap = lastVocabUndo;
+    const reviewedIds = new Set(vocabReviews.map((r) => r.wordId));
+    const otherMembershipWordIds = new Set(
+      vocabBatchWords.filter((m) => m.batchId !== snap.batchId).map((m) => m.wordId)
+    );
+
+    // 1. Remove only the batch & memberships added by that import
+    await adapter.deleteVocabBatchRecord(snap.batchId);
+
+    // 2. Restore previous definitions for overwritten words (never touching review schedules!)
+    const restoredWords: VocabWord[] = [];
+    const wordMap = new Map(vocabWords.map((w) => [w.id, w]));
+    for (const prev of snap.overwrittenWordPreviousStates) {
+      const cur = wordMap.get(prev.id);
+      if (!cur) continue;
+      const reverted: VocabWord = {
+        ...cur,
+        word: prev.word,
+        meaning: prev.meaning,
+        pronunciation: prev.pronunciation,
+        synonyms: prev.synonyms,
+        antonyms: prev.antonyms,
+        example: prev.example,
+        category: prev.category,
+        difficulty: prev.difficulty,
+        updatedAt: prev.updatedAt,
+      };
+      restoredWords.push(reverted);
+    }
+    if (restoredWords.length > 0) {
+      await adapter.saveVocabWordsBulk(restoredWords);
+    }
+
+    // 3. Delete ONLY newly added words that are still unreviewed, not manual, and not in another batch
+    const toRemoveIds: string[] = [];
+    let protectedCount = 0;
+    for (const wid of snap.addedWordIds) {
+      const cur = wordMap.get(wid);
+      if (!cur) continue;
+      const isReviewed =
+        reviewedIds.has(wid) || cur.repetitions > 0 || cur.lapses > 0 || cur.status !== 'new';
+      if (isReviewed || cur.isManual || otherMembershipWordIds.has(wid)) {
+        protectedCount++;
+        continue;
+      }
+      await adapter.deleteVocabWord(wid);
+      toRemoveIds.push(wid);
+    }
+
+    await adapter.saveLastVocabUndo(null);
+    setLastVocabUndo(null);
+    setVocabBatches((prev) => prev.filter((b) => b.id !== snap.batchId));
+    setVocabBatchWords((prev) => prev.filter((m) => m.batchId !== snap.batchId));
+    const removeSet = new Set(toRemoveIds);
+    const restoredMap = new Map(restoredWords.map((w) => [w.id, w]));
+    setVocabWords((prev) =>
+      prev
+        .filter((w) => !removeSet.has(w.id))
+        .map((w) => restoredMap.get(w.id) ?? w)
+        .sort((a, b) => a.word.localeCompare(b.word))
+    );
+
+    const msg =
+      protectedCount > 0
+        ? `Undid "${snap.sourceFileName}" · ${toRemoveIds.length} removed · ${protectedCount} protected`
+        : `Undid "${snap.sourceFileName}" · ${toRemoveIds.length} removed · ${restoredWords.length} restored`;
+    triggerHaptic('light');
+    showToast(msg);
+    return { ok: true, message: msg };
+  }, [lastVocabUndo, vocabReviews, vocabBatchWords, vocabWords, showToast]);
 
   const reviewVocabWord = useCallback(
     async (wordId: string, outcome: VocabReviewOutcome): Promise<VocabWord | null> => {
@@ -914,6 +1109,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         settings,
         vocabWords,
         vocabReviews,
+        vocabBatches,
+        vocabBatchWords,
         quotes,
       });
       const filename = `studytrack-backup-${todayKey}.json`;
@@ -926,7 +1123,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.error(err);
       showToast('Failed to export backup.', 'error');
     }
-  }, [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, quotes, todayKey, showToast]);
+  }, [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, vocabBatches, vocabBatchWords, quotes, todayKey, showToast]);
 
   const exportCsvSessions = useCallback(async () => {
     try {
@@ -956,6 +1153,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setSettings(backup.data.settings);
         setVocabWords(backup.data.vocabWords || []);
         setVocabReviews(backup.data.vocabReviews || []);
+        setVocabBatches(backup.data.vocabBatches || []);
+        setVocabBatchWords(backup.data.vocabBatchWords || []);
         setQuotes(backup.data.quotes || []);
         addedSessions = backup.data.sessions.length;
       } else {
@@ -965,6 +1164,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const sesMerge = mergeSessionsDeduplicated(sessions, backup.data.sessions);
         const vwMerge = mergeById(vocabWords, backup.data.vocabWords || []);
         const vrMerge = mergeById(vocabReviews, backup.data.vocabReviews || []);
+        const vbMerge = mergeById(vocabBatches, backup.data.vocabBatches || []);
+        const vbwMerge = mergeById(vocabBatchWords, backup.data.vocabBatchWords || []);
         const qMerge = mergeById(quotes, backup.data.quotes || []);
 
         const dtMap = new Map<string, DailyTargetRecord>();
@@ -981,6 +1182,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           settings,
           vocabWords: vwMerge.merged,
           vocabReviews: vrMerge.merged,
+          vocabBatches: vbMerge.merged,
+          vocabBatchWords: vbwMerge.merged,
           quotes: qMerge.merged,
         });
 
@@ -991,6 +1194,8 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setDailyTargets(dtMerged);
         setVocabWords(vwMerge.merged.sort((a, b) => a.word.localeCompare(b.word)));
         setVocabReviews(vrMerge.merged.sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)));
+        setVocabBatches(vbMerge.merged.sort((a, b) => b.importedAt.localeCompare(a.importedAt)));
+        setVocabBatchWords(vbwMerge.merged);
         setQuotes(qMerge.merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
         addedSessions = sesMerge.added;
       }
@@ -1001,7 +1206,7 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast(mode === 'replace' ? `Restored ${addedSessions} sessions` : `Merged ${addedSessions} new sessions`);
       return { addedSessions };
     },
-    [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, quotes, showToast]
+    [sessions, subjects, topics, tasks, dailyTargets, settings, vocabWords, vocabReviews, vocabBatches, vocabBatchWords, quotes, showToast]
   );
 
   const deleteAllData = useCallback(async () => {
@@ -1020,6 +1225,9 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSettings(fresh.settings);
     setVocabWords(fresh.vocabWords || []);
     setVocabReviews(fresh.vocabReviews || []);
+    setVocabBatches(fresh.vocabBatches || []);
+    setVocabBatchWords(fresh.vocabBatchWords || []);
+    setLastVocabUndo(null);
     setQuotes(fresh.quotes || []);
     showToast('All study data deleted');
   }, [showToast]);
@@ -1041,6 +1249,9 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       backupMeta,
       vocabWords,
       vocabReviews,
+      vocabBatches,
+      vocabBatchWords,
+      lastVocabUndo,
       quotes,
       showStartModal,
       openStartModal,
@@ -1074,6 +1285,10 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateVocabWord,
       deleteVocabWord,
       importVocabWords,
+      executeVocabBatchImport,
+      previewDeleteVocabBatch,
+      deleteVocabBatchSafely,
+      undoLastVocabImport,
       reviewVocabWord,
       addQuote,
       updateQuote,
@@ -1104,6 +1319,9 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       backupMeta,
       vocabWords,
       vocabReviews,
+      vocabBatches,
+      vocabBatchWords,
+      lastVocabUndo,
       quotes,
       showStartModal,
       openStartModal,
@@ -1136,6 +1354,10 @@ export const StudyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateVocabWord,
       deleteVocabWord,
       importVocabWords,
+      executeVocabBatchImport,
+      previewDeleteVocabBatch,
+      deleteVocabBatchSafely,
+      undoLastVocabImport,
       reviewVocabWord,
       addQuote,
       updateQuote,

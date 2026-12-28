@@ -9,6 +9,9 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabBatchWord,
+  VocabImportBatch,
+  VocabImportUndoSnapshot,
   VocabReviewLog,
   VocabWord,
 } from '../types';
@@ -116,6 +119,20 @@ CREATE TABLE IF NOT EXISTS vocab_reviews (
   new_interval_days INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS vocab_batches (
+  id TEXT PRIMARY KEY NOT NULL,
+  source_file_name TEXT NOT NULL,
+  imported_at TEXT NOT NULL,
+  word_count INTEGER NOT NULL,
+  duplicate_mode TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vocab_batch_words (
+  id TEXT PRIMARY KEY NOT NULL,
+  batch_id TEXT NOT NULL,
+  word_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS quotes (
   id TEXT PRIMARY KEY NOT NULL,
   text TEXT NOT NULL,
@@ -168,6 +185,12 @@ export class SqliteAdapter implements StorageAdapter {
         await db.execute(ddl);
       }
     }
+    // Safe additive migration for vocab_words.is_manual
+    const vwPragma = await db.query('PRAGMA table_info(vocab_words)');
+    const vwCols = new Set((vwPragma.values || []).map((r) => String(r.name)));
+    if (!vwCols.has('is_manual')) {
+      await db.execute('ALTER TABLE vocab_words ADD COLUMN is_manual INTEGER DEFAULT 0');
+    }
   }
 
   private getDb(): SQLiteDBConnection {
@@ -195,7 +218,7 @@ export class SqliteAdapter implements StorageAdapter {
 
   async loadAll(): Promise<HydratedDatabase> {
     const db = this.getDb();
-    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes, vwRes, vrRes, qRes] = await Promise.all([
+    const [sesRes, subRes, topRes, taskRes, dtRes, kvRes, vwRes, vrRes, vbRes, vbwRes, qRes] = await Promise.all([
       db.query('SELECT * FROM sessions ORDER BY start_time DESC'),
       db.query('SELECT * FROM subjects ORDER BY sort_order ASC'),
       db.query('SELECT * FROM topics'),
@@ -204,6 +227,8 @@ export class SqliteAdapter implements StorageAdapter {
       db.query('SELECT key, value_json FROM kv_store'),
       db.query('SELECT * FROM vocab_words ORDER BY word ASC'),
       db.query('SELECT * FROM vocab_reviews ORDER BY reviewed_at DESC'),
+      db.query('SELECT * FROM vocab_batches ORDER BY imported_at DESC'),
+      db.query('SELECT * FROM vocab_batch_words'),
       db.query('SELECT * FROM quotes ORDER BY created_at DESC'),
     ]);
 
@@ -297,6 +322,7 @@ export class SqliteAdapter implements StorageAdapter {
       example: r.example || '',
       category: r.category || '',
       difficulty: r.difficulty || 'medium',
+      isManual: Boolean(r.is_manual),
       easeFactor: Number(r.ease_factor ?? 2.5),
       intervalDays: Number(r.interval_days ?? 0),
       repetitions: Number(r.repetitions ?? 0),
@@ -326,6 +352,23 @@ export class SqliteAdapter implements StorageAdapter {
       updatedAt: r.updated_at,
     }));
 
+    const vocabBatches: VocabImportBatch[] = (vbRes.values || []).map((r) => ({
+      id: r.id,
+      sourceFileName: r.source_file_name,
+      importedAt: r.imported_at,
+      wordCount: Number(r.word_count ?? 0),
+      duplicateMode: r.duplicate_mode || 'merge',
+    }));
+
+    const vocabBatchWords: VocabBatchWord[] = (vbwRes.values || []).map((r) => ({
+      id: r.id,
+      batchId: r.batch_id,
+      wordId: r.word_id,
+    }));
+
+    const undoRaw = kv.get('last_vocab_import_undo');
+    const lastVocabUndo: VocabImportUndoSnapshot | null = undoRaw ? JSON.parse(undoRaw) : null;
+
     return {
       sessions,
       activeSession,
@@ -341,6 +384,9 @@ export class SqliteAdapter implements StorageAdapter {
       },
       vocabWords,
       vocabReviews,
+      vocabBatches,
+      vocabBatchWords,
+      lastVocabUndo,
       quotes,
     };
   }
@@ -485,9 +531,9 @@ export class SqliteAdapter implements StorageAdapter {
     await this.getDb().run(
       `INSERT OR REPLACE INTO vocab_words (
         id, word, meaning, pronunciation, synonyms_json, antonyms_json, example,
-        category, difficulty, ease_factor, interval_days, repetitions, lapses,
+        category, difficulty, is_manual, ease_factor, interval_days, repetitions, lapses,
         due_date, status, last_reviewed_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         word.id,
         word.word,
@@ -498,6 +544,7 @@ export class SqliteAdapter implements StorageAdapter {
         word.example || '',
         word.category || '',
         word.difficulty,
+        word.isManual ? 1 : 0,
         word.easeFactor,
         word.intervalDays,
         word.repetitions,
@@ -536,6 +583,38 @@ export class SqliteAdapter implements StorageAdapter {
     );
   }
 
+  async saveVocabBatch(batch: VocabImportBatch): Promise<void> {
+    await this.getDb().run(
+      'INSERT OR REPLACE INTO vocab_batches (id, source_file_name, imported_at, word_count, duplicate_mode) VALUES (?, ?, ?, ?, ?)',
+      [batch.id, batch.sourceFileName, batch.importedAt, batch.wordCount, batch.duplicateMode]
+    );
+  }
+
+  async saveVocabBatchWordsBulk(items: VocabBatchWord[]): Promise<void> {
+    for (const item of items) {
+      await this.getDb().run(
+        'INSERT OR REPLACE INTO vocab_batch_words (id, batch_id, word_id) VALUES (?, ?, ?)',
+        [item.id, item.batchId, item.wordId]
+      );
+    }
+  }
+
+  async deleteVocabBatchRecord(batchId: string): Promise<void> {
+    await this.getDb().run('DELETE FROM vocab_batch_words WHERE batch_id = ?', [batchId]);
+    await this.getDb().run('DELETE FROM vocab_batches WHERE id = ?', [batchId]);
+  }
+
+  async saveLastVocabUndo(snapshot: VocabImportUndoSnapshot | null): Promise<void> {
+    if (snapshot === null) {
+      await this.getDb().run('DELETE FROM kv_store WHERE key = ?', ['last_vocab_import_undo']);
+    } else {
+      await this.getDb().run(
+        'INSERT OR REPLACE INTO kv_store (key, value_json) VALUES (?, ?)',
+        ['last_vocab_import_undo', JSON.stringify(snapshot)]
+      );
+    }
+  }
+
   async saveQuote(quote: Quote): Promise<void> {
     await this.getDb().run(
       'INSERT OR REPLACE INTO quotes (id, text, author, favorite, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -560,11 +639,13 @@ export class SqliteAdapter implements StorageAdapter {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    vocabBatches?: VocabImportBatch[];
+    vocabBatchWords?: VocabBatchWord[];
     quotes?: Quote[];
   }): Promise<void> {
     const db = this.getDb();
     await db.execute(
-      'DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM quotes;'
+      'DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM vocab_batches; DELETE FROM vocab_batch_words; DELETE FROM quotes;'
     );
     for (const s of payload.sessions) await this.saveSession(s);
     for (const s of payload.subjects) await this.saveSubject(s);
@@ -573,6 +654,8 @@ export class SqliteAdapter implements StorageAdapter {
     for (const dt of payload.dailyTargets) await this.saveDailyTarget(dt);
     for (const vw of payload.vocabWords || []) await this.saveVocabWord(vw);
     for (const vr of payload.vocabReviews || []) await this.saveVocabReview(vr);
+    for (const vb of payload.vocabBatches || []) await this.saveVocabBatch(vb);
+    if (payload.vocabBatchWords?.length) await this.saveVocabBatchWordsBulk(payload.vocabBatchWords);
     for (const q of payload.quotes || []) await this.saveQuote(q);
     await this.saveSettings(payload.settings);
   }
@@ -580,7 +663,7 @@ export class SqliteAdapter implements StorageAdapter {
   async clearAllUserData(): Promise<void> {
     const db = this.getDb();
     await db.execute(
-      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM quotes; DELETE FROM kv_store WHERE key = 'active_session';"
+      "DELETE FROM sessions; DELETE FROM subjects; DELETE FROM topics; DELETE FROM tasks; DELETE FROM daily_targets; DELETE FROM vocab_words; DELETE FROM vocab_reviews; DELETE FROM vocab_batches; DELETE FROM vocab_batch_words; DELETE FROM quotes; DELETE FROM kv_store WHERE key IN ('active_session', 'last_vocab_import_undo');"
     );
     await this.saveSettings(DEFAULT_SETTINGS);
     for (const s of DEFAULT_SUBJECTS) await this.saveSubject(s);

@@ -8,6 +8,9 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabBatchWord,
+  VocabImportBatch,
+  VocabImportUndoSnapshot,
   VocabReviewLog,
   VocabWord,
 } from '../types';
@@ -23,6 +26,9 @@ export interface HydratedDatabase {
   backupMeta: BackupMetadata;
   vocabWords: VocabWord[];
   vocabReviews: VocabReviewLog[];
+  vocabBatches: VocabImportBatch[];
+  vocabBatchWords: VocabBatchWord[];
+  lastVocabUndo: VocabImportUndoSnapshot | null;
   quotes: Quote[];
 }
 
@@ -55,6 +61,11 @@ export interface StorageAdapter {
   deleteVocabWord(id: string): Promise<void>;
   saveVocabReview(review: VocabReviewLog): Promise<void>;
 
+  saveVocabBatch(batch: VocabImportBatch): Promise<void>;
+  saveVocabBatchWordsBulk(items: VocabBatchWord[]): Promise<void>;
+  deleteVocabBatchRecord(batchId: string): Promise<void>;
+  saveLastVocabUndo(snapshot: VocabImportUndoSnapshot | null): Promise<void>;
+
   saveQuote(quote: Quote): Promise<void>;
   saveQuotesBulk(quotes: Quote[]): Promise<void>;
   deleteQuote(id: string): Promise<void>;
@@ -68,6 +79,8 @@ export interface StorageAdapter {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    vocabBatches?: VocabImportBatch[];
+    vocabBatchWords?: VocabBatchWord[];
     quotes?: Quote[];
   }): Promise<void>;
 

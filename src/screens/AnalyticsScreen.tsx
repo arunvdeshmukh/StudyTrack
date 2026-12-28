@@ -65,13 +65,15 @@ const MonochromeTooltip: React.FC<ChartTooltipProps> = ({ active, payload, label
   if (!active || !payload || payload.length === 0) return null;
   const item = payload[0];
   const title = label || item.payload.label || item.payload.subjectName || '';
-  const hours = Number(item.value || 0);
-  const ms = item.payload.durationMs ?? hours * 3_600_000;
+  const ms =
+    typeof item.payload.durationMs === 'number'
+      ? item.payload.durationMs
+      : Number(item.value || 0) * 3_600_000;
   return (
     <div className="px-3 py-2 rounded-lg bg-bg-elevated border border-border-strong text-xs shadow-lg">
       <p className="font-medium text-text-primary">{title}</p>
       <p className="text-text-secondary tabular-nums mt-0.5">
-        {formatDuration(ms)} ({hours.toFixed(2)}h)
+        {formatDuration(ms)} ({formatHoursDecimal(ms)})
       </p>
     </div>
   );
@@ -343,13 +345,13 @@ export const AnalyticsScreen: React.FC = () => {
                   return (
                     <div
                       key={name}
-                      className="p-3 rounded-xl bg-bg-secondary border border-border-subtle text-center"
+                      className="p-3 rounded-xl bg-bg-secondary border border-border-subtle text-center min-w-0"
                     >
-                      <p className="text-[11px] text-text-muted">{name}</p>
-                      <p className="text-base font-bold tabular-nums text-text-primary mt-1">
-                        {found ? formatHoursDecimal(found.durationMs) : '0.0h'}
+                      <p className="text-[11px] text-text-muted truncate">{name}</p>
+                      <p className="text-sm font-bold tabular-nums text-text-primary mt-1 whitespace-nowrap">
+                        {found ? formatDuration(found.durationMs) : '0m'}
                       </p>
-                      <p className="text-[10px] text-text-secondary tabular-nums">
+                      <p className="text-[10px] text-text-secondary tabular-nums mt-0.5 whitespace-nowrap">
                         {found ? `${Math.round(found.percentage)}%` : '0%'}
                       </p>
                     </div>
@@ -370,23 +372,27 @@ export const AnalyticsScreen: React.FC = () => {
               <p className="text-xs text-text-muted py-4 text-center">No sessions in this date range.</p>
             ) : (
               <>
-                <div className="h-48 w-full">
+                <div className="h-52 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
                         data={subjectBreakdown}
-                        dataKey="hours"
+                        dataKey="durationMs"
                         nameKey="subjectName"
                         cx="50%"
                         cy="50%"
-                        innerRadius={50}
-                        outerRadius={78}
+                        innerRadius={52}
+                        outerRadius={82}
                         paddingAngle={2}
-                        stroke="none"
+                        stroke="var(--bg-card)"
+                        strokeWidth={2}
                         isAnimationActive={false}
                       >
                         {subjectBreakdown.map((item, idx) => (
-                          <Cell key={item.subjectId} fill={CHART_SHADES[idx % CHART_SHADES.length]} />
+                          <Cell
+                            key={`cell-${item.subjectId}`}
+                            fill={CHART_SHADES[idx % CHART_SHADES.length]}
+                          />
                         ))}
                       </Pie>
                       <Tooltip content={<MonochromeTooltip />} />
@@ -394,33 +400,45 @@ export const AnalyticsScreen: React.FC = () => {
                   </ResponsiveContainer>
                 </div>
 
+                {/* Aligned monochrome legend with crisp swatches & zero label overlap */}
                 <div className="divide-y divide-border-subtle">
-                  {subjectBreakdown.map((item, idx) => (
-                    <button
-                      key={item.subjectId}
-                      onClick={() =>
-                        setDrillSubjectId((prev) => (prev === item.subjectId ? null : item.subjectId))
-                      }
-                      className="w-full flex items-center justify-between py-2.5 text-left hover:bg-bg-elevated/40 px-1 rounded transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-sm shrink-0"
-                          style={{ backgroundColor: CHART_SHADES[idx % CHART_SHADES.length] }}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-text-primary truncate">{item.subjectName}</p>
-                          <p className="text-[10px] text-text-muted tabular-nums">
-                            {item.sessionCount} {item.sessionCount === 1 ? 'session' : 'sessions'} · avg {formatDuration(item.avgSessionMs)}
+                  {subjectBreakdown.map((item, idx) => {
+                    const shade = CHART_SHADES[idx % CHART_SHADES.length];
+                    return (
+                      <button
+                        key={item.subjectId}
+                        type="button"
+                        onClick={() =>
+                          setDrillSubjectId((prev) => (prev === item.subjectId ? null : item.subjectId))
+                        }
+                        className="w-full flex items-center justify-between gap-3 py-2.5 text-left hover:bg-bg-elevated/40 px-1 rounded transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span
+                            className="w-3 h-3 rounded-[3px] shrink-0 border border-white/25"
+                            style={{ backgroundColor: shade }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-medium text-text-primary truncate">
+                              {item.subjectName}
+                            </p>
+                            <p className="text-[10px] text-text-muted tabular-nums truncate">
+                              {item.sessionCount} {item.sessionCount === 1 ? 'session' : 'sessions'} · avg {formatDuration(item.avgSessionMs)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums pl-2">
+                          <p className="text-xs font-semibold text-text-primary whitespace-nowrap">
+                            {formatDuration(item.durationMs)}
+                          </p>
+                          <p className="text-[10px] text-text-muted whitespace-nowrap">
+                            {item.percentage.toFixed(1)}%
                           </p>
                         </div>
-                      </div>
-                      <div className="text-right shrink-0 tabular-nums">
-                        <p className="text-xs font-semibold text-text-primary">{formatDuration(item.durationMs)}</p>
-                        <p className="text-[10px] text-text-muted">{item.percentage.toFixed(1)}%</p>
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {drillSubjectId && (
@@ -587,14 +605,22 @@ export const AnalyticsScreen: React.FC = () => {
             )}
           </section>
 
-          {/* E. Yearly Analytics Summary */}
-          <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
+          {/* E. Yearly Analytics Summary (single authoritative instance) */}
+          <section
+            key={`yearly-summary-${selectedYear}`}
+            id="yearly-summary-section"
+            data-section="yearly-summary"
+            className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3"
+          >
             <h2 className="text-sm font-semibold text-text-primary">{selectedYear} Yearly Summary</h2>
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-bg-secondary border border-border-subtle">
-                <span className="text-text-muted">Total Hours</span>
+                <span className="text-text-muted">Total Focused</span>
                 <p className="text-lg font-bold tabular-nums text-text-primary mt-0.5">
-                  {formatHoursDecimal(yearTotals.totalMs)}
+                  {formatDuration(yearTotals.totalMs)}
+                </p>
+                <p className="text-[10px] text-text-muted tabular-nums">
+                  {formatHoursDecimal(yearTotals.totalMs)} exact
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-bg-secondary border border-border-subtle">
@@ -606,7 +632,7 @@ export const AnalyticsScreen: React.FC = () => {
               <div className="p-3 rounded-xl bg-bg-secondary border border-border-subtle">
                 <span className="text-text-muted">Best Month</span>
                 <p className="font-semibold text-text-primary tabular-nums mt-0.5">
-                  {bestMonth ? `${formatMonthShort(bestMonth.monthIndex)} (${formatHoursDecimal(bestMonth.durationMs)})` : '—'}
+                  {bestMonth ? `${formatMonthShort(bestMonth.monthIndex)} (${formatDuration(bestMonth.durationMs)})` : '—'}
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-bg-secondary border border-border-subtle">
@@ -623,10 +649,10 @@ export const AnalyticsScreen: React.FC = () => {
               <div className="pt-2 border-t border-border-subtle space-y-2">
                 <p className="text-[11px] text-text-muted">Subject-wise Yearly Breakdown</p>
                 {yearSubjectBreakdown.map((item) => (
-                  <div key={item.subjectId} className="flex justify-between text-xs tabular-nums">
-                    <span className="text-text-primary">{item.subjectName}</span>
-                    <span className="text-text-secondary">
-                      {formatHoursDecimal(item.durationMs)} ({Math.round(item.percentage)}%)
+                  <div key={`yr-sub-${item.subjectId}`} className="flex items-center justify-between gap-3 text-xs tabular-nums">
+                    <span className="text-text-primary truncate">{item.subjectName}</span>
+                    <span className="text-text-secondary shrink-0 whitespace-nowrap">
+                      {formatDuration(item.durationMs)} ({Math.round(item.percentage)}%)
                     </span>
                   </div>
                 ))}

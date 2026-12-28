@@ -163,6 +163,7 @@ export interface BackupMetadata {
 
 export type VocabDifficulty = 'easy' | 'medium' | 'hard';
 export type VocabReviewOutcome = 'again' | 'need_revision' | 'known';
+export type VocabDuplicateMode = 'merge' | 'overwrite' | 'skip';
 
 export interface VocabWord {
   id: string;
@@ -174,6 +175,8 @@ export interface VocabWord {
   example: string;
   category?: string;
   difficulty: VocabDifficulty;
+  /** True if created manually by the user (protected from batch deletion) */
+  isManual?: boolean;
   // Spaced repetition state (SM-2 inspired)
   easeFactor: number; // default 2.5
   intervalDays: number; // 0 = new
@@ -184,6 +187,32 @@ export interface VocabWord {
   lastReviewedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface VocabImportBatch {
+  id: string;
+  sourceFileName: string;
+  importedAt: string; // ISO
+  wordCount: number; // unique normalized words present in this batch
+  duplicateMode: VocabDuplicateMode;
+}
+
+export interface VocabBatchWord {
+  id: string; // `${batchId}::${wordId}`
+  batchId: string;
+  wordId: string;
+}
+
+export interface VocabImportUndoSnapshot {
+  batchId: string;
+  sourceFileName: string;
+  importedAt: string;
+  addedWordIds: string[];
+  addedMembershipIds: string[];
+  overwrittenWordPreviousStates: Pick<
+    VocabWord,
+    'id' | 'word' | 'meaning' | 'pronunciation' | 'synonyms' | 'antonyms' | 'example' | 'category' | 'difficulty' | 'updatedAt'
+  >[];
 }
 
 export interface VocabReviewLog {
@@ -208,6 +237,8 @@ export interface StudyTrackBackup {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    vocabBatches?: VocabImportBatch[];
+    vocabBatchWords?: VocabBatchWord[];
     quotes?: Quote[];
   };
 }

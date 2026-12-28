@@ -28,17 +28,18 @@ export interface LevelDefinition {
   accentClass: string;
 }
 
+// Strictly monochrome level hierarchy — zero subject or decorative rainbow colors
 export const LEVELS: LevelDefinition[] = [
-  { level: 1, roman: 'I', title: 'Initiate', minXp: 0, accentClass: 'text-zinc-300 border-zinc-500/50' },
-  { level: 2, roman: 'II', title: 'Apprentice', minXp: 500, accentClass: 'text-zinc-200 border-zinc-400/60' },
-  { level: 3, roman: 'III', title: 'Disciple', minXp: 1200, accentClass: 'text-sky-300 border-sky-400/40' },
-  { level: 4, roman: 'IV', title: 'Practitioner', minXp: 2400, accentClass: 'text-sky-200 border-sky-300/40' },
-  { level: 5, roman: 'V', title: 'Scholar', minXp: 4200, accentClass: 'text-emerald-300 border-emerald-400/40' },
-  { level: 6, roman: 'VI', title: 'Strategist', minXp: 6800, accentClass: 'text-emerald-200 border-emerald-300/40' },
-  { level: 7, roman: 'VII', title: 'Tactician', minXp: 10500, accentClass: 'text-amber-300 border-amber-400/40' },
-  { level: 8, roman: 'VIII', title: 'Master', minXp: 16000, accentClass: 'text-amber-200 border-amber-300/45' },
-  { level: 9, roman: 'IX', title: 'Grandmaster', minXp: 24000, accentClass: 'text-stone-100 border-stone-200/60' },
-  { level: 10, roman: 'X', title: 'Centurion', minXp: 35000, accentClass: 'text-white border-white/70' },
+  { level: 1, roman: 'I', title: 'Initiate', minXp: 0, accentClass: 'text-zinc-300 border-zinc-600/60' },
+  { level: 2, roman: 'II', title: 'Apprentice', minXp: 500, accentClass: 'text-zinc-200 border-zinc-500/60' },
+  { level: 3, roman: 'III', title: 'Disciple', minXp: 1200, accentClass: 'text-zinc-100 border-zinc-400/60' },
+  { level: 4, roman: 'IV', title: 'Practitioner', minXp: 2400, accentClass: 'text-zinc-100 border-zinc-300/60' },
+  { level: 5, roman: 'V', title: 'Scholar', minXp: 4200, accentClass: 'text-white border-white/45' },
+  { level: 6, roman: 'VI', title: 'Strategist', minXp: 6800, accentClass: 'text-white border-white/55' },
+  { level: 7, roman: 'VII', title: 'Tactician', minXp: 10500, accentClass: 'text-white border-white/65' },
+  { level: 8, roman: 'VIII', title: 'Master', minXp: 16000, accentClass: 'text-white border-white/75' },
+  { level: 9, roman: 'IX', title: 'Grandmaster', minXp: 24000, accentClass: 'text-white border-white/85' },
+  { level: 10, roman: 'X', title: 'Centurion', minXp: 35000, accentClass: 'text-white border-white' },
 ];
 
 export interface XpBreakdown {
@@ -175,7 +176,7 @@ export function calculateAchievements(
 
   const pct = (v: number, t: number) => Math.min(100, Math.round((v / t) * 100));
 
-  return [
+  const raw: AchievementItem[] = [
     { id: 'h-10', title: '10 Focused Hours', requirement: '10h total', unlocked: totalHours >= 10, progress: pct(totalHours, 10) },
     { id: 'h-50', title: '50 Focused Hours', requirement: '50h total', unlocked: totalHours >= 50, progress: pct(totalHours, 50) },
     { id: 'h-100', title: '100 Focused Hours', requirement: '100h total', unlocked: totalHours >= 100, progress: pct(totalHours, 100) },
@@ -190,6 +191,14 @@ export function calculateAchievements(
     { id: 'pr-first', title: 'First Personal Record', requirement: 'Complete 2+ study days', unlocked: Boolean(records.bestDay && streaks.totalStudyDays >= 2), progress: pct(streaks.totalStudyDays, 2) },
     { id: 'wk-up', title: 'Weekly Improvement', requirement: 'Beat last week (equiv. days)', unlocked: hasWeeklyImprovement, progress: hasWeeklyImprovement ? 100 : 0 },
   ];
+
+  // Guarantee unique stable IDs — zero duplicate cards ever rendered
+  const seen = new Set<string>();
+  return raw.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
 export function calculateMostQuestionsInOneDay(

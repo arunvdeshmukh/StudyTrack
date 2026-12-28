@@ -160,6 +160,42 @@ export function formatHoursDecimal(ms: number, decimals = 1): string {
   return `${hrs.toFixed(decimals)}h`;
 }
 
+/**
+ * Centralized exact millisecond reconciliation helper.
+ * Always sums exact stored ms first, rounding strictly at display time.
+ */
+export function sumExactDurationMs(sessions: StudySession[]): number {
+  let total = 0;
+  for (const s of sessions) {
+    if (typeof s.focusedDurationMs === 'number' && Number.isFinite(s.focusedDurationMs) && s.focusedDurationMs > 0) {
+      total += s.focusedDurationMs;
+    }
+  }
+  return Math.round(total);
+}
+
+/**
+ * Reconciles a single local calendar day's total from split session segments.
+ * Excludes paused time and prevents double-counting sessions.
+ */
+export function reconcileDaySessions(
+  sessions: StudySession[],
+  dateKey: string
+): { exactTotalMs: number; sessionCount: number; segments: SplitSegment[] } {
+  const segments = splitAllSessionsByDay(sessions).filter((seg) => seg.dateKey === dateKey);
+  const seen = new Set<string>();
+  let exactTotalMs = 0;
+  for (const seg of segments) {
+    exactTotalMs += seg.durationMs;
+    seen.add(seg.sessionId);
+  }
+  return {
+    exactTotalMs: Math.round(exactTotalMs),
+    sessionCount: seen.size,
+    segments,
+  };
+}
+
 /** Format HH:MM:SS for active timer display */
 export function formatClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));

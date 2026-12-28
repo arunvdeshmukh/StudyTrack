@@ -8,6 +8,9 @@ import {
   StudyTask,
   Subject,
   Topic,
+  VocabBatchWord,
+  VocabImportBatch,
+  VocabImportUndoSnapshot,
   VocabReviewLog,
   VocabWord,
 } from '../types';
@@ -15,7 +18,7 @@ import { DEFAULT_SETTINGS, DEFAULT_SUBJECTS, DEFAULT_TOPICS } from '../lib/seed'
 import { HydratedDatabase, StorageAdapter } from './types';
 
 const DB_NAME = 'studytrack_web_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const STORES = {
   sessions: 'sessions',
@@ -26,6 +29,8 @@ const STORES = {
   kv: 'kv_store',
   vocabWords: 'vocab_words',
   vocabReviews: 'vocab_reviews',
+  vocabBatches: 'vocab_batches',
+  vocabBatchWords: 'vocab_batch_words',
   quotes: 'quotes',
 } as const;
 
@@ -79,6 +84,12 @@ export class IndexedDbAdapter implements StorageAdapter {
         if (!db.objectStoreNames.contains(STORES.vocabReviews)) {
           db.createObjectStore(STORES.vocabReviews, { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains(STORES.vocabBatches)) {
+          db.createObjectStore(STORES.vocabBatches, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORES.vocabBatchWords)) {
+          db.createObjectStore(STORES.vocabBatchWords, { keyPath: 'id' });
+        }
         if (!db.objectStoreNames.contains(STORES.quotes)) {
           db.createObjectStore(STORES.quotes, { keyPath: 'id' });
         }
@@ -122,6 +133,8 @@ export class IndexedDbAdapter implements StorageAdapter {
         STORES.kv,
         STORES.vocabWords,
         STORES.vocabReviews,
+        STORES.vocabBatches,
+        STORES.vocabBatchWords,
         STORES.quotes,
       ],
       'readonly'
@@ -136,8 +149,11 @@ export class IndexedDbAdapter implements StorageAdapter {
       activeRow,
       settingsRow,
       backupRow,
+      undoRow,
       vocabWords,
       vocabReviews,
+      vocabBatches,
+      vocabBatchWords,
       quotes,
     ] = await Promise.all([
       reqToPromise<StudySession[]>(tx.objectStore(STORES.sessions).getAll()),
@@ -150,8 +166,13 @@ export class IndexedDbAdapter implements StorageAdapter {
       ),
       reqToPromise<{ key: string; value: AppSettings } | undefined>(tx.objectStore(STORES.kv).get('settings')),
       reqToPromise<{ key: string; value: BackupMetadata } | undefined>(tx.objectStore(STORES.kv).get('backup_meta')),
+      reqToPromise<{ key: string; value: VocabImportUndoSnapshot | null } | undefined>(
+        tx.objectStore(STORES.kv).get('last_vocab_import_undo')
+      ),
       reqToPromise<VocabWord[]>(tx.objectStore(STORES.vocabWords).getAll()),
       reqToPromise<VocabReviewLog[]>(tx.objectStore(STORES.vocabReviews).getAll()),
+      reqToPromise<VocabImportBatch[]>(tx.objectStore(STORES.vocabBatches).getAll()),
+      reqToPromise<VocabBatchWord[]>(tx.objectStore(STORES.vocabBatchWords).getAll()),
       reqToPromise<Quote[]>(tx.objectStore(STORES.quotes).getAll()),
     ]);
 
@@ -170,6 +191,9 @@ export class IndexedDbAdapter implements StorageAdapter {
       },
       vocabWords: vocabWords.sort((a, b) => a.word.localeCompare(b.word)),
       vocabReviews: vocabReviews.sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt)),
+      vocabBatches: vocabBatches.sort((a, b) => b.importedAt.localeCompare(a.importedAt)),
+      vocabBatchWords,
+      lastVocabUndo: undoRow?.value ?? null,
       quotes: quotes.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     };
   }
@@ -297,6 +321,39 @@ export class IndexedDbAdapter implements StorageAdapter {
     await txDone(tx);
   }
 
+  async saveVocabBatch(batch: VocabImportBatch): Promise<void> {
+    const tx = this.getDb().transaction(STORES.vocabBatches, 'readwrite');
+    tx.objectStore(STORES.vocabBatches).put(batch);
+    await txDone(tx);
+  }
+
+  async saveVocabBatchWordsBulk(items: VocabBatchWord[]): Promise<void> {
+    const tx = this.getDb().transaction(STORES.vocabBatchWords, 'readwrite');
+    const store = tx.objectStore(STORES.vocabBatchWords);
+    for (const item of items) store.put(item);
+    await txDone(tx);
+  }
+
+  async deleteVocabBatchRecord(batchId: string): Promise<void> {
+    const tx = this.getDb().transaction([STORES.vocabBatches, STORES.vocabBatchWords], 'readwrite');
+    tx.objectStore(STORES.vocabBatches).delete(batchId);
+    const links = await reqToPromise<VocabBatchWord[]>(tx.objectStore(STORES.vocabBatchWords).getAll());
+    for (const link of links) {
+      if (link.batchId === batchId) tx.objectStore(STORES.vocabBatchWords).delete(link.id);
+    }
+    await txDone(tx);
+  }
+
+  async saveLastVocabUndo(snapshot: VocabImportUndoSnapshot | null): Promise<void> {
+    const tx = this.getDb().transaction(STORES.kv, 'readwrite');
+    if (snapshot === null) {
+      tx.objectStore(STORES.kv).delete('last_vocab_import_undo');
+    } else {
+      tx.objectStore(STORES.kv).put({ key: 'last_vocab_import_undo', value: snapshot });
+    }
+    await txDone(tx);
+  }
+
   async saveQuote(quote: Quote): Promise<void> {
     const tx = this.getDb().transaction(STORES.quotes, 'readwrite');
     tx.objectStore(STORES.quotes).put(quote);
@@ -325,6 +382,8 @@ export class IndexedDbAdapter implements StorageAdapter {
     settings: AppSettings;
     vocabWords?: VocabWord[];
     vocabReviews?: VocabReviewLog[];
+    vocabBatches?: VocabImportBatch[];
+    vocabBatchWords?: VocabBatchWord[];
     quotes?: Quote[];
   }): Promise<void> {
     const tx = this.getDb().transaction(
@@ -337,6 +396,8 @@ export class IndexedDbAdapter implements StorageAdapter {
         STORES.kv,
         STORES.vocabWords,
         STORES.vocabReviews,
+        STORES.vocabBatches,
+        STORES.vocabBatchWords,
         STORES.quotes,
       ],
       'readwrite'
@@ -348,6 +409,8 @@ export class IndexedDbAdapter implements StorageAdapter {
     tx.objectStore(STORES.dailyTargets).clear();
     tx.objectStore(STORES.vocabWords).clear();
     tx.objectStore(STORES.vocabReviews).clear();
+    tx.objectStore(STORES.vocabBatches).clear();
+    tx.objectStore(STORES.vocabBatchWords).clear();
     tx.objectStore(STORES.quotes).clear();
 
     for (const s of payload.sessions) tx.objectStore(STORES.sessions).put(s);
@@ -357,6 +420,8 @@ export class IndexedDbAdapter implements StorageAdapter {
     for (const dt of payload.dailyTargets) tx.objectStore(STORES.dailyTargets).put(dt);
     for (const vw of payload.vocabWords || []) tx.objectStore(STORES.vocabWords).put(vw);
     for (const vr of payload.vocabReviews || []) tx.objectStore(STORES.vocabReviews).put(vr);
+    for (const vb of payload.vocabBatches || []) tx.objectStore(STORES.vocabBatches).put(vb);
+    for (const vbw of payload.vocabBatchWords || []) tx.objectStore(STORES.vocabBatchWords).put(vbw);
     for (const q of payload.quotes || []) tx.objectStore(STORES.quotes).put(q);
     tx.objectStore(STORES.kv).put({ key: 'settings', value: payload.settings });
 
@@ -374,6 +439,8 @@ export class IndexedDbAdapter implements StorageAdapter {
         STORES.kv,
         STORES.vocabWords,
         STORES.vocabReviews,
+        STORES.vocabBatches,
+        STORES.vocabBatchWords,
         STORES.quotes,
       ],
       'readwrite'
@@ -385,8 +452,11 @@ export class IndexedDbAdapter implements StorageAdapter {
     tx.objectStore(STORES.dailyTargets).clear();
     tx.objectStore(STORES.vocabWords).clear();
     tx.objectStore(STORES.vocabReviews).clear();
+    tx.objectStore(STORES.vocabBatches).clear();
+    tx.objectStore(STORES.vocabBatchWords).clear();
     tx.objectStore(STORES.quotes).clear();
     tx.objectStore(STORES.kv).delete('active_session');
+    tx.objectStore(STORES.kv).delete('last_vocab_import_undo');
     tx.objectStore(STORES.kv).put({ key: 'settings', value: DEFAULT_SETTINGS });
     for (const s of DEFAULT_SUBJECTS) tx.objectStore(STORES.subjects).put(s);
     for (const t of DEFAULT_TOPICS) tx.objectStore(STORES.topics).put(t);
