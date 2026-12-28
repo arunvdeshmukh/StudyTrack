@@ -1,20 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Edit2,
   Filter,
   Plus,
   Trash2,
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
-import { buildDailyTotalsMap, buildYearHeatmap } from '../lib/analytics';
+import { buildDailyTotalsMap, buildYearHeatmap, getHeatmapLevel } from '../lib/analytics';
 import {
   formatDuration,
   formatFullDate,
   formatHoursDecimal,
   formatTimeOfDay,
+  getMonthEnd,
+  listDateKeys,
   MS_PER_MINUTE,
   parseDateKey,
   splitAllSessionsByDay,
@@ -23,15 +27,17 @@ import {
 import { SessionType, StudySession } from '../types';
 import { ManualSessionModal } from '../components/timer/ManualSessionModal';
 import { EmptyState } from '../components/ui/EmptyState';
+import { Modal } from '../components/ui/Modal';
 
+// Strict monochrome intensity progression (#161618 -> #212124 -> #6E6E73 -> #FFFFFF)
 const LEVEL_STYLES: Record<0 | 1 | 2 | 3 | 4 | 5 | 6, string> = {
-  0: 'bg-[var(--heatmap-0)]',
-  1: 'bg-[var(--heatmap-1)]',
-  2: 'bg-[var(--heatmap-2)]',
-  3: 'bg-[var(--heatmap-3)]',
-  4: 'bg-[var(--heatmap-4)]',
-  5: 'bg-[var(--heatmap-5)]',
-  6: 'bg-[var(--heatmap-6)] heatmap-cell-glow',
+  0: 'bg-[#161618] border border-white/[0.05]',
+  1: 'bg-[#212124] border border-white/[0.08]',
+  2: 'bg-[#3A3A3D]',
+  3: 'bg-[#6E6E73]',
+  4: 'bg-[#98989D]',
+  5: 'bg-[#D1D1D6]',
+  6: 'bg-[#FFFFFF] heatmap-cell-glow',
 };
 
 const LEGEND_ITEMS: { level: 0 | 1 | 2 | 3 | 4 | 5 | 6; label: string }[] = [
@@ -44,6 +50,92 @@ const LEGEND_ITEMS: { level: 0 | 1 | 2 | 3 | 4 | 5 | 6; label: string }[] = [
   { level: 6, label: '8h+' },
 ];
 
+const WEEKDAY_HEADERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+interface MonthMatrixProps {
+  year: number;
+  monthIndex: number;
+  dailyMap: ReturnType<typeof buildDailyTotalsMap>;
+  selectedDate: string;
+  todayKey: string;
+  onSelect: (dateKey: string) => void;
+}
+
+/** Full-width touch-friendly monochrome calendar matrix for a single month */
+const MonthCalendarMatrix: React.FC<MonthMatrixProps> = ({
+  year,
+  monthIndex,
+  dailyMap,
+  selectedDate,
+  todayKey,
+  onSelect,
+}) => {
+  const firstDate = new Date(year, monthIndex, 1);
+  const monthLabel = firstDate.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const startKey = toDateKey(firstDate);
+  const endKey = getMonthEnd(startKey);
+  const dayKeys = listDateKeys(startKey, endKey);
+
+  // Align Monday = 0 .. Sunday = 6
+  const startWeekday = firstDate.getDay();
+  const leadingBlanks = startWeekday === 0 ? 6 : startWeekday - 1;
+
+  const monthTotalMs = dayKeys.reduce((acc, k) => acc + (dailyMap.get(k)?.durationMs || 0), 0);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-xs font-semibold text-text-primary tracking-tight">{monthLabel}</h3>
+        <span className="text-[11px] text-text-muted tabular-nums">
+          {monthTotalMs > 0 ? formatDuration(monthTotalMs) : '0m'}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1.5 text-center">
+        {WEEKDAY_HEADERS.map((wd, i) => (
+          <span key={`${monthLabel}-wd-${i}`} className="text-[9px] font-medium text-text-muted pb-0.5">
+            {wd}
+          </span>
+        ))}
+        {Array.from({ length: leadingBlanks }).map((_, i) => (
+          <div key={`${monthLabel}-blank-${i}`} className="aspect-square" />
+        ))}
+        {dayKeys.map((dk) => {
+          const entry = dailyMap.get(dk);
+          const durMs = entry?.durationMs || 0;
+          const level = getHeatmapLevel(durMs);
+          const dayNum = parseDateKey(dk).getDate();
+          const isSelected = dk === selectedDate;
+          const isToday = dk === todayKey;
+          const isFuture = dk > todayKey;
+          const textTone = level >= 4 ? 'text-black font-semibold' : level >= 2 ? 'text-white/90' : 'text-text-muted';
+
+          return (
+            <button
+              key={dk}
+              type="button"
+              onClick={() => onSelect(dk)}
+              aria-label={`${dk}: ${formatDuration(durMs)}`}
+              title={`${dk}: ${formatDuration(durMs)}`}
+              className={`aspect-square w-full min-h-[28px] rounded-[7px] flex items-center justify-center text-[10px] tabular-nums transition-transform pressable ${
+                isFuture ? 'bg-[#111113] opacity-35' : LEVEL_STYLES[level]
+              } ${
+                isSelected
+                  ? 'ring-[1.5px] ring-white ring-offset-1 ring-offset-[#161618]'
+                  : isToday
+                  ? 'ring-1 ring-white/40'
+                  : ''
+              } ${textTone}`}
+            >
+              {dayNum}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export const ActivityScreen: React.FC = () => {
   const {
     todayKey,
@@ -54,12 +146,14 @@ export const ActivityScreen: React.FC = () => {
     getTargetMinutesForDate,
   } = useStudy();
 
-  const currentYear = parseDateKey(todayKey).getFullYear();
-  const currentMonth = parseDateKey(todayKey).getMonth();
-  const [year, setYear] = useState(currentYear);
-  const [focusMonth, setFocusMonth] = useState(currentMonth);
+  const todayDate = parseDateKey(todayKey);
+  const currentYear = todayDate.getFullYear();
+  const currentMonth = todayDate.getMonth();
+
+  const [anchorYear, setAnchorYear] = useState(currentYear);
+  const [anchorMonth, setAnchorMonth] = useState(currentMonth);
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
-  const heatmapScrollRef = useRef<HTMLDivElement>(null);
+  const [showYearMatrix, setShowYearMatrix] = useState(false);
 
   // History filters
   const [showFilters, setShowFilters] = useState(false);
@@ -74,49 +168,31 @@ export const ActivityScreen: React.FC = () => {
   const [editingSession, setEditingSession] = useState<StudySession | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const heatmap = useMemo(() => buildYearHeatmap(sessions, year), [sessions, year]);
+  const segments = useMemo(() => splitAllSessionsByDay(sessions), [sessions]);
+  const dailyMap = useMemo(() => buildDailyTotalsMap(segments), [segments]);
+  const yearHeatmap = useMemo(() => buildYearHeatmap(sessions, anchorYear), [sessions, anchorYear]);
 
-  // Column pitch = 11px cell + 3px gap = 14px
-  const scrollToMonth = useCallback(
-    (targetMonth: number, behavior: ScrollBehavior = 'smooth') => {
-      const scroller = heatmapScrollRef.current;
-      if (!scroller) return;
-      const monthEntry = heatmap.monthLabels[targetMonth];
-      if (!monthEntry) return;
-      // Show previous month alongside the focused month for calm context
-      const prevEntry = targetMonth > 0 ? heatmap.monthLabels[targetMonth - 1] : null;
-      const startCol = prevEntry ? prevEntry.colIndex : monthEntry.colIndex;
-      const targetLeft = Math.max(0, startCol * 14 - 4);
-      scroller.scrollTo({ left: targetLeft, behavior });
-    },
-    [heatmap.monthLabels]
-  );
+  // Previous month relative to anchor month
+  const prevMonthDate = new Date(anchorYear, anchorMonth - 1, 1);
+  const prevYear = prevMonthDate.getFullYear();
+  const prevMonth = prevMonthDate.getMonth();
 
-  // Immediately focus current + previous month on mount and whenever year switches
-  useEffect(() => {
-    const targetMonth = year === currentYear ? currentMonth : 11;
-    setFocusMonth(targetMonth);
-    const id = requestAnimationFrame(() => scrollToMonth(targetMonth, 'auto'));
-    return () => cancelAnimationFrame(id);
-  }, [year, currentYear, currentMonth, scrollToMonth]);
+  const canGoNext = anchorYear < currentYear || (anchorYear === currentYear && anchorMonth < currentMonth);
 
-  const handleJumpToday = () => {
-    setYear(currentYear);
-    setFocusMonth(currentMonth);
-    setSelectedDate(todayKey);
-    requestAnimationFrame(() => scrollToMonth(currentMonth, 'smooth'));
+  const shiftMonth = (delta: -1 | 1) => {
+    const next = new Date(anchorYear, anchorMonth + delta, 1);
+    setAnchorYear(next.getFullYear());
+    setAnchorMonth(next.getMonth());
   };
 
-  const handleShiftMonth = (delta: -1 | 1) => {
-    const next = Math.max(0, Math.min(year === currentYear ? currentMonth : 11, focusMonth + delta));
-    setFocusMonth(next);
-    scrollToMonth(next, 'smooth');
+  const jumpToday = () => {
+    setAnchorYear(currentYear);
+    setAnchorMonth(currentMonth);
+    setSelectedDate(todayKey);
   };
 
   const dailyDetails = useMemo(() => {
-    const segments = splitAllSessionsByDay(sessions);
-    const map = buildDailyTotalsMap(segments);
-    const entry = map.get(selectedDate);
+    const entry = dailyMap.get(selectedDate);
     if (!entry) return null;
 
     const subjectRows = Array.from(entry.bySubject.entries())
@@ -141,7 +217,7 @@ export const ActivityScreen: React.FC = () => {
       topicRows,
       targetPct,
     };
-  }, [sessions, selectedDate, subjects, getTargetMinutesForDate]);
+  }, [dailyMap, selectedDate, subjects, getTargetMinutesForDate]);
 
   const filterTopicsList = useMemo(
     () => (filterSubject ? topics.filter((t) => t.subjectId === filterSubject) : topics),
@@ -167,150 +243,112 @@ export const ActivityScreen: React.FC = () => {
       <header className="flex items-center justify-between pt-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text-primary">Activity</h1>
-          <p className="text-xs text-text-secondary mt-0.5">Heatmap &amp; session history</p>
+          <p className="text-xs text-text-secondary mt-0.5">Consistency &amp; session history</p>
         </div>
         <button
+          type="button"
           onClick={() => {
             setEditingSession(null);
             setManualOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold pressable"
         >
           <Plus className="w-3.5 h-3.5" />
           Add
         </button>
       </header>
 
-      {/* Strava-style Full-Year Heatmap */}
-      <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Prominent Full-Width Current + Previous Month Heatmap */}
+      <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-4">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-text-primary">{year} Consistency</h2>
+            <h2 className="text-sm font-semibold text-text-primary">{anchorYear} Consistency</h2>
             <p className="text-[11px] text-text-secondary tabular-nums mt-0.5">
-              {formatHoursDecimal(heatmap.totalMs)} total · {heatmap.activeDays} active days
+              {formatDuration(yearHeatmap.totalMs)} ({formatHoursDecimal(yearHeatmap.totalMs)}) · {yearHeatmap.activeDays} active days
             </p>
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setYear((y) => y - 1)}
-              className="p-1.5 rounded-lg border border-border-subtle text-text-secondary hover:text-text-primary"
-              aria-label="Previous year"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setYear((y) => y + 1)}
-              disabled={year >= currentYear}
-              className="p-1.5 rounded-lg border border-border-subtle text-text-secondary hover:text-text-primary disabled:opacity-30"
-              aria-label="Next year"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Month focus navigation & Today shortcut */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="inline-flex items-center gap-1 rounded-xl border border-border-subtle bg-bg-secondary px-1 py-0.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleShiftMonth(-1)}
-              disabled={focusMonth <= 0}
-              className="p-1 rounded-lg text-text-secondary hover:text-text-primary disabled:opacity-30 pressable"
+              onClick={jumpToday}
+              className="px-2.5 py-1 rounded-lg border border-border-subtle bg-bg-secondary text-[11px] font-medium text-text-secondary hover:text-text-primary pressable"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="p-1.5 rounded-lg border border-border-subtle text-text-secondary hover:text-text-primary pressable"
               aria-label="Previous month"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] font-medium text-text-primary px-1.5 min-w-[68px] text-center">
-              {heatmap.monthLabels[focusMonth]?.label ?? ''} {year}
-            </span>
             <button
               type="button"
-              onClick={() => handleShiftMonth(1)}
-              disabled={focusMonth >= (year === currentYear ? currentMonth : 11)}
-              className="p-1 rounded-lg text-text-secondary hover:text-text-primary disabled:opacity-30 pressable"
+              disabled={!canGoNext}
+              onClick={() => shiftMonth(1)}
+              className="p-1.5 rounded-lg border border-border-subtle text-text-secondary hover:text-text-primary disabled:opacity-30 pressable"
               aria-label="Next month"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleJumpToday}
-            className="px-2.5 py-1 rounded-lg border border-border-subtle bg-bg-secondary text-[11px] font-medium text-text-secondary hover:text-text-primary hover:border-border-strong pressable"
-          >
-            Today
-          </button>
         </div>
 
-        {/* Scrollable 53-week grid (opens focused on previous + current month) */}
-        <div
-          ref={heatmapScrollRef}
-          data-no-tab-swipe="true"
-          className="overflow-x-auto no-scrollbar pb-1"
-        >
-          <div className="inline-block min-w-full">
-            {/* Month labels */}
-            <div className="flex gap-[3px] mb-1.5 text-[9px] text-text-muted pl-0.5">
-              {heatmap.weeks.map((_, idx) => {
-                const labelObj = heatmap.monthLabels.find((m) => m.colIndex === idx);
-                return (
-                  <div key={idx} className="w-[11px] shrink-0 overflow-visible whitespace-nowrap">
-                    {labelObj ? labelObj.label : ''}
-                  </div>
-                );
-              })}
-            </div>
+        {/* Larger Current Month Matrix */}
+        <MonthCalendarMatrix
+          year={anchorYear}
+          monthIndex={anchorMonth}
+          dailyMap={dailyMap}
+          selectedDate={selectedDate}
+          todayKey={todayKey}
+          onSelect={setSelectedDate}
+        />
 
-            {/* Weeks x 7 days */}
-            <div className="flex gap-[3px]">
-              {heatmap.weeks.map((week, wIdx) => (
-                <div key={wIdx} className="flex flex-col gap-[3px]">
-                  {week.map((cell, dIdx) => {
-                    if (!cell) {
-                      return <div key={`empty-${wIdx}-${dIdx}`} className="w-[11px] h-[11px]" />;
-                    }
-                    const isSelected = cell.dateKey === selectedDate;
-                    return (
-                      <button
-                        key={cell.dateKey}
-                        onClick={() => setSelectedDate(cell.dateKey)}
-                        title={`${cell.dateKey}: ${formatDuration(cell.durationMs)}`}
-                        aria-label={`${cell.dateKey}: ${formatDuration(cell.durationMs)}`}
-                        className={`w-[11px] h-[11px] rounded-[2px] transition-transform ${
-                          LEVEL_STYLES[cell.level]
-                        } ${isSelected ? 'ring-1 ring-text-primary ring-offset-1 ring-offset-bg-card scale-110' : ''}`}
-                      />
-                    );
-                  })}
+        <div className="border-t border-border-subtle pt-4">
+          <MonthCalendarMatrix
+            year={prevYear}
+            monthIndex={prevMonth}
+            dailyMap={dailyMap}
+            selectedDate={selectedDate}
+            todayKey={todayKey}
+            onSelect={setSelectedDate}
+          />
+        </div>
+
+        {/* Strictly Horizontal Intensity Legend (never wraps into a vertical strip) */}
+        <div className="pt-3 border-t border-border-subtle">
+          <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <span className="text-[10px] text-text-muted shrink-0">Less</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {LEGEND_ITEMS.map(({ level, label }) => (
+                <div key={level} className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={`w-3 h-3 rounded-[3px] shrink-0 ${LEVEL_STYLES[level]}`}
+                    title={label}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[9px] text-text-muted whitespace-nowrap hidden sm:inline">
+                    {label}
+                  </span>
                 </div>
               ))}
             </div>
+            <span className="text-[10px] text-text-muted shrink-0">More</span>
           </div>
-        </div>
-
-        {/* Exact Intensity Legend */}
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-subtle flex-wrap">
-          <span className="text-[10px] text-text-muted">Intensity</span>
-          <div className="flex items-center gap-2 flex-wrap">
-            {LEGEND_ITEMS.map(({ level, label }) => (
-              <div key={level} className="flex items-center gap-1">
-                <span className={`w-2.5 h-2.5 rounded-[2px] border border-border-subtle ${LEVEL_STYLES[level]}`} />
-                <span className="text-[9px] text-text-muted">{label}</span>
-              </div>
-            ))}
-          </div>
+          <p className="text-[9px] text-text-muted text-center mt-1.5 sm:hidden tracking-wide">
+            0h · &lt;1h · 1–2h · 2–4h · 4–6h · 6–8h · 8h+
+          </p>
         </div>
 
         {/* Selected Day Drill-Down */}
-        <div className="p-3.5 rounded-xl bg-bg-secondary border border-border-subtle">
+        <div className="pt-3 border-t border-border-subtle space-y-2">
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-xs font-semibold text-text-primary">{formatFullDate(selectedDate)}</p>
               {dailyDetails ? (
                 <p className="text-[11px] text-text-secondary mt-0.5 tabular-nums">
-                  {dailyDetails.sessionCount} {dailyDetails.sessionCount === 1 ? 'session' : 'sessions'} · {dailyDetails.targetPct}% of daily target
+                  {dailyDetails.sessionCount} {dailyDetails.sessionCount === 1 ? 'session' : 'sessions'} · {dailyDetails.targetPct}% of target
                 </p>
               ) : (
                 <p className="text-[11px] text-text-muted mt-0.5">No focused study recorded.</p>
@@ -322,12 +360,12 @@ export const ActivityScreen: React.FC = () => {
           </div>
 
           {dailyDetails && (
-            <div className="mt-3 pt-3 border-t border-border-subtle space-y-2">
+            <div className="space-y-1.5 pt-1">
               <div className="flex flex-wrap gap-1.5">
                 {dailyDetails.subjectRows.map((sr) => (
                   <span
                     key={sr.id}
-                    className="px-2 py-1 rounded-lg bg-bg-card border border-border-subtle text-[11px] text-text-primary tabular-nums"
+                    className="px-2 py-0.5 rounded-md bg-bg-secondary border border-border-subtle text-[11px] text-text-primary tabular-nums"
                   >
                     {sr.name}: {formatDuration(sr.ms)}
                   </span>
@@ -336,6 +374,57 @@ export const ActivityScreen: React.FC = () => {
               <p className="text-[11px] text-text-muted">
                 Topics: {dailyDetails.topicRows.map((t) => `${t.label} (${formatDuration(t.ms)})`).join(', ')}
               </p>
+            </div>
+          )}
+        </div>
+
+        {/* Progressive Disclosure: Full-Year Scrollable Matrix */}
+        <div className="pt-2 border-t border-border-subtle">
+          <button
+            type="button"
+            onClick={() => setShowYearMatrix((v) => !v)}
+            className="w-full flex items-center justify-between text-xs text-text-secondary hover:text-text-primary py-1"
+          >
+            <span>Full {anchorYear} Overview</span>
+            {showYearMatrix ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          {showYearMatrix && (
+            <div className="mt-2.5 overflow-x-auto no-scrollbar pb-1" data-no-tab-swipe="true">
+              <div className="w-max">
+                <div className="flex gap-[3px] mb-1 text-[9px] text-text-muted">
+                  {yearHeatmap.weeks.map((_, idx) => {
+                    const m = yearHeatmap.monthLabels.find((x) => x.colIndex === idx);
+                    return (
+                      <div key={`yl-${idx}`} className="w-[12px] shrink-0 overflow-visible whitespace-nowrap">
+                        {m ? m.label : ''}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="flex gap-[3px]">
+                  {yearHeatmap.weeks.map((week, wIdx) => (
+                    <div key={`yw-${wIdx}`} className="flex flex-col gap-[3px] shrink-0">
+                      {week.map((cell, dIdx) =>
+                        cell ? (
+                          <button
+                            key={cell.dateKey}
+                            type="button"
+                            onClick={() => setSelectedDate(cell.dateKey)}
+                            title={`${cell.dateKey}: ${formatDuration(cell.durationMs)}`}
+                            aria-label={`${cell.dateKey}: ${formatDuration(cell.durationMs)}`}
+                            className={`w-[12px] h-[12px] rounded-[2px] shrink-0 ${LEVEL_STYLES[cell.level]} ${
+                              cell.dateKey === selectedDate ? 'ring-1 ring-white' : ''
+                            }`}
+                          />
+                        ) : (
+                          <div key={`ye-${wIdx}-${dIdx}`} className="w-[12px] h-[12px] shrink-0" />
+                        )
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -351,8 +440,9 @@ export const ActivityScreen: React.FC = () => {
             </span>
           </h2>
           <button
+            type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors pressable ${
               showFilters || hasActiveFilter
                 ? 'border-text-primary text-text-primary bg-bg-elevated'
                 : 'border-border-subtle text-text-secondary bg-bg-card'
@@ -425,6 +515,7 @@ export const ActivityScreen: React.FC = () => {
               </select>
               {hasActiveFilter && (
                 <button
+                  type="button"
                   onClick={() => {
                     setFilterSubject('');
                     setFilterTopic('');
@@ -452,47 +543,40 @@ export const ActivityScreen: React.FC = () => {
             }
           />
         ) : (
-          <div className="space-y-2.5">
+          <div className="divide-y divide-border-subtle border-y border-border-subtle">
             {filteredSessions.map((session) => {
               const crossesMidnight = toDateKey(session.startTime) !== toDateKey(session.endTime);
               return (
-                <div
-                  key={session.id}
-                  className="p-4 rounded-2xl bg-bg-card border border-border-subtle"
-                >
+                <div key={session.id} className="py-3.5 px-1">
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold text-text-primary">{session.subjectName}</span>
-                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border border-border-subtle text-text-muted">
-                          {session.sessionType}
+                        <span className="text-sm font-semibold text-text-primary">
+                          {session.subjectName}
                         </span>
-                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
-                          {session.studyMode === 'passive' ? 'Passive' : 'Active'}
+                        <span className="text-[10px] uppercase tracking-wider text-text-muted">
+                          {session.sessionType} · {session.studyMode === 'passive' ? 'Passive' : 'Active'}
                         </span>
                         {typeof session.questionsSolved === 'number' && (
-                          <span className="text-[10px] tabular-nums px-1.5 py-0.5 rounded border border-border-strong text-text-primary">
-                            {session.questionsSolved} Qs
-                          </span>
-                        )}
-                        {crossesMidnight && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary">
-                            Split across midnight
+                          <span className="text-[10px] tabular-nums text-text-secondary">
+                            · {session.questionsSolved} Qs
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-text-secondary mt-0.5">{session.topicName}</p>
-                      <p className="text-[11px] text-text-muted mt-1 tabular-nums">
+                      <p className="text-xs text-text-secondary mt-0.5 truncate">{session.topicName}</p>
+                      <p className="text-[11px] text-text-muted mt-0.5 tabular-nums">
                         {formatFullDate(toDateKey(session.startTime))} · {formatTimeOfDay(session.startTime)} – {formatTimeOfDay(session.endTime)}
+                        {crossesMidnight ? ' · Split across midnight' : ''}
                       </p>
                     </div>
 
                     <div className="text-right shrink-0">
-                      <p className="text-lg font-bold tabular-nums text-text-primary">
+                      <p className="text-base font-bold tabular-nums text-text-primary whitespace-nowrap">
                         {formatDuration(session.focusedDurationMs, true)}
                       </p>
-                      <div className="flex items-center justify-end gap-1 mt-1">
+                      <div className="flex items-center justify-end gap-0.5 mt-1">
                         <button
+                          type="button"
                           onClick={() => {
                             setEditingSession(session);
                             setManualOpen(true);
@@ -503,6 +587,7 @@ export const ActivityScreen: React.FC = () => {
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => setConfirmDeleteId(session.id)}
                           className="p-1.5 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-elevated"
                           aria-label="Delete session"
@@ -513,7 +598,7 @@ export const ActivityScreen: React.FC = () => {
                     </div>
                   </div>
                   {session.notes && (
-                    <p className="mt-2.5 text-xs text-text-secondary bg-bg-elevated/60 rounded-lg px-3 py-2">
+                    <p className="mt-2 text-xs text-text-secondary border-l border-border-strong pl-2.5">
                       {session.notes}
                     </p>
                   )}
@@ -533,34 +618,39 @@ export const ActivityScreen: React.FC = () => {
         editingSession={editingSession}
       />
 
-      {/* Delete confirm */}
-      {confirmDeleteId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-6">
-          <div className="w-full max-w-xs p-5 rounded-2xl bg-bg-secondary border border-border-strong space-y-4">
-            <h3 className="text-sm font-semibold text-text-primary">Delete this session?</h3>
-            <p className="text-xs text-text-secondary leading-relaxed">
-              All daily totals, heatmap squares, streaks, and analytics will be recalculated.
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setConfirmDeleteId(null)}
-                className="flex-1 py-2.5 rounded-xl border border-border-subtle text-xs text-text-secondary"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  await deleteSession(confirmDeleteId);
-                  setConfirmDeleteId(null);
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold"
-              >
-                Delete
-              </button>
-            </div>
+      {/* Delete confirmation modal (portal) */}
+      <Modal
+        open={Boolean(confirmDeleteId)}
+        onClose={() => setConfirmDeleteId(null)}
+        title="Delete this session?"
+        subtitle="Totals, heatmap, streaks and analytics will recalculate automatically."
+        maxWidthClass="max-w-sm"
+        footer={
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(null)}
+              className="flex-1 py-2.5 rounded-xl border border-border-strong bg-bg-card text-xs font-medium text-text-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (confirmDeleteId) await deleteSession(confirmDeleteId);
+                setConfirmDeleteId(null);
+              }}
+              className="flex-1 py-2.5 rounded-xl bg-rose-500/85 text-white text-xs font-semibold pressable"
+            >
+              Delete
+            </button>
           </div>
-        </div>
-      )}
+        }
+      >
+        <p className="text-xs text-text-secondary leading-relaxed">
+          This action removes the selected session permanently from your local device.
+        </p>
+      </Modal>
     </div>
   );
 };

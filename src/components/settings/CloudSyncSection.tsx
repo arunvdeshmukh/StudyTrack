@@ -10,8 +10,21 @@ import {
   SyncUser,
 } from '../../lib/syncEngine';
 
-type SyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
+type SyncState = 'not_configured' | 'not_connected' | 'syncing' | 'synced' | 'pending' | 'failed';
 
+const STATUS_META: Record<SyncState, { label: string; toneClass: string }> = {
+  not_configured: { label: 'Not configured', toneClass: 'text-text-muted border-border-subtle' },
+  not_connected: { label: 'Not connected', toneClass: 'text-text-secondary border-border-subtle' },
+  syncing: { label: 'Syncing', toneClass: 'text-amber-300/85 border-amber-400/25' },
+  pending: { label: 'Pending', toneClass: 'text-amber-300/85 border-amber-400/25' },
+  synced: { label: 'Synced', toneClass: 'text-emerald-400/85 border-emerald-400/25' },
+  failed: { label: 'Failed', toneClass: 'text-rose-400/85 border-rose-400/25' },
+};
+
+/**
+ * Clean, end-user Cloud Sync settings section.
+ * Zero developer setup paths or environment variable names exposed in UI.
+ */
 export const CloudSyncSection: React.FC = () => {
   const {
     sessions,
@@ -22,6 +35,8 @@ export const CloudSyncSection: React.FC = () => {
     vocabWords,
     vocabReviews,
     quotes,
+    vocabBatches,
+    vocabBatchWords,
     settings,
     restoreFromBackup,
     showToast,
@@ -29,13 +44,22 @@ export const CloudSyncSection: React.FC = () => {
 
   const configured = isFirebaseConfigured();
   const [user, setUser] = useState<SyncUser | null>(null);
-  const [syncState, setSyncState] = useState<SyncState>('idle');
+  const [syncState, setSyncState] = useState<SyncState>(configured ? 'not_connected' : 'not_configured');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
 
   useEffect(() => {
-    if (!configured) return;
-    return subscribeAuthState(setUser);
+    if (!configured) {
+      setSyncState('not_configured');
+      return;
+    }
+    return subscribeAuthState((nextUser) => {
+      setUser(nextUser);
+      setSyncState((prev) => {
+        if (!nextUser) return 'not_connected';
+        return prev === 'synced' || prev === 'syncing' || prev === 'failed' ? prev : 'pending';
+      });
+    });
   }, [configured]);
 
   const handleSignIn = async () => {
@@ -43,25 +67,25 @@ export const CloudSyncSection: React.FC = () => {
     try {
       const signedIn = await signInWithGoogle();
       setUser(signedIn);
+      setSyncState('pending');
       showToast(`Signed in as ${signedIn.email || signedIn.displayName}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      setSyncState('error');
-      setStatusMessage(msg);
-      showToast(msg, 'error');
+    } catch {
+      setSyncState('failed');
+      setStatusMessage('Unable to complete Google sign-in. Please try again.');
+      showToast('Google sign-in failed.', 'error');
     }
   };
 
   const handleSyncNow = async () => {
     if (!user) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setSyncState('offline');
-      setStatusMessage('Offline — local data is safe. Retry when connected.');
+      setSyncState('pending');
+      setStatusMessage('Offline — changes are saved locally and will sync once connected.');
       return;
     }
 
     setSyncState('syncing');
-    setStatusMessage('Verifying & syncing records...');
+    setStatusMessage('Syncing your records...');
     try {
       const res = await runCloudSync(user.uid, {
         sessions,
@@ -75,27 +99,27 @@ export const CloudSyncSection: React.FC = () => {
         settings,
       });
 
-      // Persist merged dataset safely back into local DB (preserves all records)
       await restoreFromBackup(
         {
           app: 'StudyTrack',
-          version: 2,
+          version: 3,
           exportedAt: res.syncedAt,
-          data: res.mergedData,
+          data: {
+            ...res.mergedData,
+            vocabBatches,
+            vocabBatchWords,
+          },
         },
         'replace'
       );
 
       setSyncState('synced');
       setLastSyncedAt(res.syncedAt);
-      setStatusMessage(
-        `Verified · ↑${res.uploadedCount} uploaded · ↓${res.downloadedCount} downloaded`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
-      setSyncState('error');
-      setStatusMessage(msg);
-      showToast(msg, 'error');
+      setStatusMessage(`Up to date · ${res.uploadedCount} sent · ${res.downloadedCount} received`);
+    } catch {
+      setSyncState('failed');
+      setStatusMessage('Sync could not be completed. Your local data remains safe.');
+      showToast('Cloud sync failed.', 'error');
     }
   };
 
@@ -103,12 +127,14 @@ export const CloudSyncSection: React.FC = () => {
     try {
       await signOutCloud();
       setUser(null);
-      setSyncState('idle');
-      setStatusMessage('Signed out. All local data remains intact on this device.');
+      setSyncState('not_connected');
+      setStatusMessage('Signed out. Your study data remains on this device.');
     } catch {
       showToast('Sign-out failed.', 'error');
     }
   };
+
+  const badge = STATUS_META[syncState];
 
   return (
     <section className="p-4 rounded-2xl bg-bg-card border border-border-subtle space-y-3">
@@ -119,26 +145,21 @@ export const CloudSyncSection: React.FC = () => {
           ) : (
             <CloudOff className="w-4 h-4 text-text-muted" />
           )}
-          <h2 className="text-sm font-semibold text-text-primary">Google Cloud Sync</h2>
+          <h2 className="text-sm font-semibold text-text-primary">Cloud Sync</h2>
         </div>
-        <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded border border-border-subtle text-text-muted">
-          {!configured ? 'Setup needed' : user ? syncState : 'Signed out'}
+        <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${badge.toneClass}`}>
+          {badge.label}
         </span>
       </div>
 
       {!configured ? (
-        <div className="space-y-2 text-[11px] text-text-muted leading-relaxed">
-          <p>
-            Cloud sync is offline-first and ready for Firebase Auth + Cloud Firestore. Add your <code className="text-text-secondary">VITE_FIREBASE_*</code> keys to a gitignored <code className="text-text-secondary">.env</code> file to activate real Google sign-in and cross-device sync.
-          </p>
-          <p className="text-text-secondary">
-            See <code className="font-mono">FIREBASE_SETUP.md</code> and <code className="font-mono">firestore.rules</code> in the project root. Local SQLite/IndexedDB &amp; JSON backups continue working without an account.
-          </p>
-        </div>
+        <p className="text-xs text-text-secondary leading-relaxed">
+          Cloud sync is not available on this build yet. All your study data is safely stored on this device, and you can back it up anytime using JSON or CSV export below.
+        </p>
       ) : !user ? (
-        <div className="space-y-2.5">
-          <p className="text-[11px] text-text-muted leading-relaxed">
-            First-time sign-in preserves your existing local database, safely uploads records to your private Firestore subtree, and verifies counts.
+        <div className="space-y-3">
+          <p className="text-xs text-text-secondary leading-relaxed">
+            Sign in with Google to back up and keep your study history synchronized across devices.
           </p>
           <button
             type="button"
@@ -150,9 +171,9 @@ export const CloudSyncSection: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-2.5">
-          <div className="p-2.5 rounded-xl bg-bg-secondary border border-border-subtle text-xs">
+          <div className="py-2 border-y border-border-subtle text-xs">
             <p className="font-medium text-text-primary truncate">
-              {user.displayName || 'StudyTrack User'}
+              {user.displayName || 'Google Account'}
             </p>
             {user.email && <p className="text-[11px] text-text-muted truncate">{user.email}</p>}
           </div>
@@ -162,7 +183,7 @@ export const CloudSyncSection: React.FC = () => {
           )}
           {lastSyncedAt && (
             <p className="text-[10px] text-text-muted tabular-nums">
-              Last synced: {new Date(lastSyncedAt).toLocaleString()}
+              Last synced {new Date(lastSyncedAt).toLocaleString()}
             </p>
           )}
 
@@ -174,7 +195,7 @@ export const CloudSyncSection: React.FC = () => {
               className="flex-1 py-2.5 rounded-xl bg-text-primary text-bg-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 pressable"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-              {syncState === 'syncing' ? 'Syncing...' : 'Sync Now'}
+              {syncState === 'syncing' ? 'Syncing…' : 'Sync Now'}
             </button>
             <button
               type="button"
